@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
 import { Loader, AlertCircle, CheckCircle2 } from 'lucide-react';
-import { signIn, supabase } from './supabaseClient';
+import { signIn, supabase, ARRIVED_WITH_DEAD_LINK, DEAD_LINK_MESSAGE } from './supabaseClient';
 import InstallAppButton from './InstallAppButton';
 
 export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(ARRIVED_WITH_DEAD_LINK ? DEAD_LINK_MESSAGE : null);
   const [resetSent, setResetSent] = useState(false);
 
   const handleSubmit = async (e) => {
