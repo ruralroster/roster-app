@@ -649,7 +649,10 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
             dutyRows.push({ department_id: departmentId, date: `${yyyy}-${mm}-${dd}`, duty_type: key, staff_id: staff.staff_id });
           }
         }
-        if (dutyRows.length) await upsertRfdsdutyAssignments(dutyRows);
+        if (dutyRows.length) {
+          const { error: dutyError } = await upsertRfdsdutyAssignments(dutyRows);
+          if (dutyError) console.error('RFDS duty assignments failed:', dutyError);
+        }
       }
 
       setResults(data);
