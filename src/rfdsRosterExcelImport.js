@@ -1,0 +1,265 @@
+import * as XLSX from 'xlsx';
+
+// ============================================================
+// RFDS ROSTER EXCEL IMPORT
+// ============================================================
+//
+// The RFDS master spreadsheet covers all bases in one sheet ("Roster").
+// This parser reads one base at a time, determined by the department name
+// (e.g. "Cairns" from "Cairns Aeromedical"). When you're in Cairns
+// Aeromedical and import the file, it finds the Cairns section; when
+// you're in Charleville Aeromedical, it finds Charleville.
+//
+// Sheet layout:
+//   Row 1:   "", "", "Week 49\n30/11/2026", <date>, <date>, ...
+//   Col A:   base name when a new base starts (Brisbane, Cairns, etc.)
+//   Col B:   role-group header (Pilot, Nursing, Medical Officers, DTOs)
+//             OR person name (e.g. "Beath (200), Mike")
+//   Col C+:  one column per day, holding a duty code or "away" code
+//
+// Some people have a second overflow row immediately below (empty col A
+// and B) holding extra duties on the same days (e.g. a training block
+// on top of a shift).
+//
+// "Away" codes mean the person is at another base that day — no shift
+// is created for this base. The base's own duty codes (D1, N, D2, etc.)
+// and leave codes are imported.
+//
+// Role groups → Rstar locations:
+//   Pilot / Flying (P) → "Pilots"
+//   Nursing / Nurse    → "Nursing"
+//   Medical Officers   → "Medical Officers"
+//   Telehealth         → "Telehealth"
+//   DTOs               → "DTOs"
+//
+// Output per person: { rawLabel, section, days: [{ date 'DD/MM/YYYY',
+// rawShift, resolvedShift: { segments | leaveCode | availability | null } }] }
+// matching the standard importRosterWeek contract.
+
+// ── "Away at another base" codes ─────────────────────────────────────────
+// These fill a person's row on days they're at a different base. Skip them.
+const AWAY_CODES = new Set([
+  'CS', 'CS-P',           // Cairns
+  'TL',                   // Townsville
+  'MA', 'MA-P',           // Mount Isa
+  'CV',                   // Charleville
+  'BN',                   // Brisbane
+  'BD', 'BDA',            // Bundaberg / Bundaberg Academy
+  'RK',                   // Rockhampton
+  'RM',                   // Roma
+  'MCY',                  // Maroochydore
+  'FSP',                  // Flight Standards
+  'NSP',                  // Network Support
+  'YWA',                  // Yowah
+  'WFH',                  // Work from home
+  'WCM',                  // Unknown base (treat as away)
+  'YKA', 'YKST',          // Likely Yeppoon / other
+  'WDHO', 'WDH',          // Unknown
+  'W1C7', 'W2C9', 'W3C1', 'W2C4', 'W2C5', 'W2C7', 'W3C3',
+  'W3C5', 'W1C1', 'W4C1', 'W2C1', 'W3C7', 'W4C5', 'W1C5', // Cyclic codes
+]);
+
+// ── Shift codes → Rstar shift names ──────────────────────────────────────
+const SHIFT_MAP = {
+  D1:   { shift: 'Day Shift',     start: '06:00', end: '18:00' },
+  N:    { shift: 'Night Shift',   start: '18:00', end: '06:00' },
+  D2:   { shift: 'Day 2 Shift',   start: '09:00', end: '21:00' },
+  SBYD: { shift: 'Standby Day',   start: '06:00', end: '18:00' },
+  SBYN: { shift: 'Standby Night', start: '18:00', end: '06:00' },
+  // Less common aeromedical codes
+  DMD:  { shift: 'Day Shift',     start: '05:00', end: '17:00' },
+  DMN:  { shift: 'Night Shift',   start: '17:00', end: '05:00' },
+  DTD:  { shift: 'Day Shift',     start: '05:00', end: '17:00' },
+  DTN:  { shift: 'Night Shift',   start: '17:00', end: '05:00' },
+  NP:   { shift: 'Day Shift',     start: '06:00', end: '18:00' },
+  PHC:  { shift: 'Day Shift',     start: '06:30', end: '17:30' },
+  THD:  { shift: 'Day Shift',     start: '06:00', end: '18:00' },
+  THD2: { shift: 'Day 2 Shift',   start: '06:00', end: '18:00' },
+  THN:  { shift: 'Night Shift',   start: '18:00', end: '06:00' },
+  QE:   { shift: 'Day Shift',     start: '07:00', end: '15:30' },
+  QEJ:  { shift: 'Day Shift',     start: '09:30', end: '18:00' },
+  QL:   { shift: 'Night Shift',   start: '14:30', end: '23:00' },
+  OCCE: { shift: 'Day Shift',     start: '05:00', end: '15:00' },
+};
+
+// ── Leave codes ───────────────────────────────────────────────────────────
+const LEAVE_CODES = new Set([
+  'ANN', 'LSL', 'PERS', 'CARE', 'PARP', 'PARU', 'PERU', 'STDY', 'LWOP',
+  'TILT', 'TLMT', 'PHOL', 'RD', 'OFFR', 'OFF', 'RDO', 'OFL', 'TVLF',
+  'TVLH', 'UAVL', 'ADMN', 'TRNG', 'OR', 'MGT', 'NGT', 'GREY', 'ADH',
+  'MGTH', 'ARDO', 'TPHC', 'CSD', 'NCSD', 'CUIO', 'CURO', 'CUSC', 'HOC',
+  'MEO', 'NEO', 'FD', 'FRRY', 'RRMB', 'USTG', 'UNCX', 'RPC', 'IPC',
+  'DMDT', 'DMNT', 'DTPC', 'D1S', 'D2S', 'ULT', 'CYC4', 'IM', 'PROJ',
+  '1/2A', '1/2C', 'A-C', 'N-ML', 'THHS', 'THDA', 'THDP',
+  // Clinic visits (RFDS outreach — leave the person off this base's roster)
+  'BDV', 'BIE', 'BKT', 'BOU', 'C', 'CCC', 'CCGO', 'CCOE', 'CCRY', 'CEIN',
+  'CFSA', 'CGNV', 'CGTN', 'CKOW', 'CLHR', 'CMSP', 'CMT', 'CMW', 'CO',
+  'CPMP', 'CPND', 'CRVW', 'CWHS', 'DAJ', 'DAY', 'EUO', 'EUYW', 'GDS',
+  'JDAO', 'JDA', 'MTI', 'NITE', 'OCCE', 'PHC', 'PHCM', 'RSQ', 'STO',
+  'TGM', 'TH', 'AHP', 'CMT', 'XSCK', 'XSQA', 'XSGS',
+]);
+
+// ── Role-group → Rstar location ───────────────────────────────────────────
+function roleToLocation(roleHeader) {
+  const h = roleHeader.toLowerCase();
+  if (/pilot|flying|^p$/.test(h)) return 'Pilots';
+  if (/nurs/.test(h)) return 'Nursing';
+  if (/medical|^mo$|doctor/.test(h)) return 'Medical Officers';
+  if (/telehealth/.test(h)) return 'Telehealth';
+  if (/dto/.test(h)) return 'DTOs';
+  return null; // unknown group — still import, location will be mapped later
+}
+
+// ── Date parsing ──────────────────────────────────────────────────────────
+// Row 1 col C+ has "Week 49\n30/11/2026" or just "1/12/2026" etc.
+function parseHeaderDate(val) {
+  if (!val) return null;
+  const s = String(val).replace(/\s/g, '');
+  // "Week49\n30/11/2026" or "30/11/2026" or "30/11/2026Week49"
+  const m = s.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (!m) return null;
+  return `${m[1].padStart(2,'0')}/${m[2].padStart(2,'0')}/${m[3]}`;
+}
+
+// ── Code → resolvedShift ──────────────────────────────────────────────────
+function resolveCode(code, location) {
+  const c = (code || '').trim().replace(/^\*/, '').trim();
+  if (!c || c === '-') return null;
+  if (AWAY_CODES.has(c)) return null; // away — no shift here
+  if (SHIFT_MAP[c]) {
+    const s = SHIFT_MAP[c];
+    return { segments: [{ location, start: s.start, end: s.end, shiftName: s.shift }] };
+  }
+  if (LEAVE_CODES.has(c)) return { leaveCode: c };
+  // Unknown — return as unmapped so the Import tab can Map… it
+  return { unmapped: c };
+}
+
+// ── Main export ───────────────────────────────────────────────────────────
+
+/**
+ * Parse the RFDS master roster for one base.
+ *
+ * @param {ArrayBuffer} buffer   - The .xlsx file contents
+ * @param {string}      baseName - The base to extract, e.g. "Cairns"
+ *                                 (matched case-insensitively against col A)
+ * @returns {{ people: Array, dates: string[] }}
+ *   people: standard importRosterWeek entries
+ *   dates:  all date strings in the file ('DD/MM/YYYY')
+ */
+export function parseRfdsRoster(buffer, baseName) {
+  const wb = XLSX.read(buffer, { type: 'array' });
+  const ws = wb.Sheets['Roster'] || wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
+
+  if (!rows.length) throw new Error('Empty spreadsheet');
+
+  // Row 0 (index 0): date headers starting at col 2
+  const headerRow = rows[0];
+  const dates = headerRow.slice(2).map(parseHeaderDate);
+
+  const baseNorm = baseName.toLowerCase().replace(/\s+aeromedical.*/, '').trim();
+  const people = [];
+  let inBase = false;
+  let currentLocation = null;
+  let prevEntry = null; // for overflow rows
+
+  for (let ri = 1; ri < rows.length; ri++) {
+    const row = rows[ri];
+    const colA = String(row[0] || '').trim();
+    const colB = String(row[1] || '').trim();
+
+    // Col A: base header
+    if (colA) {
+      inBase = colA.toLowerCase().startsWith(baseNorm);
+      if (!inBase) { prevEntry = null; continue; }
+      currentLocation = null;
+      prevEntry = null;
+      continue;
+    }
+    if (!inBase) continue;
+
+    // Col B empty, col A empty: overflow row for the previous person
+    if (!colB) {
+      if (prevEntry) {
+        // Merge extra codes into the previous entry's days
+        row.slice(2).forEach((cell, ci) => {
+          const c = String(cell).trim();
+          if (!c || AWAY_CODES.has(c)) return;
+          const date = dates[ci];
+          if (!date) return;
+          const existing = prevEntry.days.find(d => d.date === date);
+          if (!existing) return;
+          // If the main day has no shift yet, use this code
+          if (!existing.resolvedShift) {
+            existing.rawShift = c;
+            existing.resolvedShift = resolveCode(c, currentLocation || 'Medical Officers');
+          }
+        });
+      }
+      continue;
+    }
+
+    // Col B is a role-group header (no codes on this row, or only totals)
+    const potentialLocation = roleToLocation(colB);
+    const hasAnyCodes = row.slice(2).some(v => String(v).trim().length > 0);
+    if (potentialLocation && !hasAnyCodes) {
+      currentLocation = potentialLocation;
+      prevEntry = null;
+      continue;
+    }
+    // Also treat as a role header if it matches but HAS codes (e.g. some sheets
+    // have a header row with sample data) — be conservative: only switch if
+    // the first code-looking cell is not a person name
+    if (potentialLocation && colB === colB.replace(/[,()]/, '')) {
+      currentLocation = potentialLocation;
+      // Fall through: might be a person row too, but unlikely for pure headers
+      if (!hasAnyCodes) continue;
+    }
+
+    // Skip totals rows
+    if (/^totals?$/i.test(colB)) { prevEntry = null; continue; }
+
+    // Person row
+    const location = currentLocation || 'Medical Officers';
+    const days = dates.map((date, ci) => {
+      if (!date) return null;
+      const raw = String(row[2 + ci] || '').trim();
+      return { date, rawShift: raw, resolvedShift: resolveCode(raw, location) };
+    }).filter(Boolean);
+
+    const entry = { rawLabel: colB, section: location, days };
+    people.push(entry);
+    prevEntry = entry;
+  }
+
+  return { people, dates: dates.filter(Boolean) };
+}
+
+/**
+ * Everyone named in the base's section, for "Check for Missing Staff".
+ * Returns [{ rawLabel, name, section, rank }].
+ */
+export function getRfdsAllPeople(buffer, baseName) {
+  const { people } = parseRfdsRoster(buffer, baseName);
+  return people.map(p => {
+    // Strip leading * and training notes, e.g. "* Beath (200), Mike" → "Mike Beath"
+    const raw = p.rawLabel.replace(/^\*\s*/, '');
+    // Name is "Surname (aircraft), Firstname" or "Firstname, Surname"
+    const commaIdx = raw.indexOf(',');
+    let name = raw;
+    if (commaIdx > -1) {
+      const before = raw.slice(0, commaIdx).replace(/\s*\(.*?\)\s*/g, '').trim();
+      const after = raw.slice(commaIdx + 1).trim().split(/\s+/)[0]; // first name only
+      name = after ? `${after} ${before}` : before;
+    }
+    const rank = {
+      'Pilots': 'Pilot',
+      'Nursing': 'Flight Nurse',
+      'Medical Officers': 'Medical Officer',
+      'Telehealth': 'Telehealth MO',
+      'DTOs': 'DTO',
+    }[p.section] || 'Medical Officer';
+    return { rawLabel: p.rawLabel, name, section: p.section, rank, fte: 1.0 };
+  });
+}

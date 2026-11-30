@@ -10,6 +10,7 @@ import { getAdminSheets, getAdminWeekRanges, parseAdminRange, getAdminStaffRoste
 import { getMareebaSheets, getMareebaWeekRanges, parseMareebaRange, getMareebaStaffRoster } from './mareebaRosterExcelImport';
 import { getGastroSheets, getGastroWeekRanges, parseGastroRange, getGastroStaffRoster } from './gastroRosterExcelImport';
 import { getTullySheets, getTullyWeekRanges, parseTullyRange, applyTullyMappings, getTullyStaffRoster, tullyStaffTabs } from './tullyRosterExcelImport';
+import { parseRfdsRoster, getRfdsAllPeople } from './rfdsRosterExcelImport';
 
 // The classic format has a separate code table per section (consultant /
 // RMO / intern) — the known half of a split code could be from any of
@@ -37,6 +38,7 @@ const FORMATS = [
   { value: 'gastro', label: 'Session tabs (e.g. Cairns Gastroenterology: rooms and clinics by AM/PM, staff codes)' },
   { value: 'mareeba', label: 'Days down, people across (e.g. Mareeba: four weeks, back-up on call by name)' },
   { value: 'admin', label: 'Admin fortnight tabs (hours over a Work Area code: RCP, PTS, REV…)' },
+  { value: 'rfds', label: 'RFDS master roster (all bases in one sheet — imports the base matching this department)' },
 ];
 
 // Formats with one tab per roster period, picked from a Sheet list.
@@ -120,6 +122,8 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
       setSavingFormat(false);
     }
   };
+  const departmentName = department?.name || '';
+  const [rawBuffer, setRawBuffer] = useState(null); // kept for RFDS re-parse
   const [workbook, setWorkbook] = useState(null);
   const [fileName, setFileName] = useState('');
   const [sheetNames, setSheetNames] = useState([]);
@@ -278,6 +282,7 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
     setMissingStaff(null);
     try {
       const buffer = await file.arrayBuffer();
+      setRawBuffer(buffer);
       const wb = XLSX.read(buffer, { type: 'array' });
       setWorkbook(wb);
       setFileName(file.name);
@@ -305,6 +310,10 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
         if (!tabs.length) throw new Error("no fortnight tabs found (tabs are named by their Monday, e.g. \"09.11.26\")");
         setSheetNames(tabs.map(t => t.sheetName));
         loadEdSheet(wb, currentTullySheet(wb));
+      } else if (format === 'rfds') {
+        // The whole 6 months is one import — no week/sheet picker needed.
+        setWeekRanges([{ label: 'The whole 6-month roster' }]);
+        setWeekIndex(0);
       } else if (format === 'shift_list') {
         setWeekRanges(getShiftListDateRanges(wb));
         setWeekIndex(0);
@@ -360,6 +369,18 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
           const rank = shiftListRank(p.grade);
           const suggestedStaff = suggestStaffMatches(p.name, knownStaff);
           return { rawLabel: p.name, name: p.name, fte: p.fte ?? 0, phone: p.phone, suggestedRank: rank, rank, create: suggestedStaff.length === 0, suggestedStaff };
+        });
+      setMissingStaff(missing);
+      return;
+    }
+    if (format === 'rfds') {
+      const baseName = (departmentName || '').replace(/\s+aeromedical.*/i, '').trim() || 'Cairns';
+      const missing = getRfdsAllPeople(rawBuffer, baseName)
+        .filter(p => !mappedLabels.has(staffLabelKey(p.rawLabel)) && !matchStaffName(p.name, knownStaff))
+        .map(p => {
+          const rank = staffRanks.some(r => r.rank === p.rank) ? p.rank : staffRanks[0]?.rank || '';
+          const suggestedStaff = suggestStaffMatches(p.name, knownStaff);
+          return { rawLabel: p.rawLabel, name: p.name, fte: p.fte, suggestedRank: p.rank, rank, create: suggestedStaff.length === 0, suggestedStaff };
         });
       setMissingStaff(missing);
       return;
@@ -520,6 +541,7 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
     if (!workbook) return;
     const allTabs = (format === 'tully' || format === 'admin') && sheetName === ALL_TULLY_TABS;
     const what = allTabs ? `all ${historyTabs(workbook, format).length} fortnights up to now`
+      : format === 'rfds' ? 'the whole 6-month RFDS roster'
       : format === 'shift_list' && weekIndex === 0 ? 'the whole file' : (format === 'tully' || format === 'admin') && weekIndex === 0 ? 'this fortnight'
       : (format === 'gastro' || format === 'mareeba') && weekIndex === 0 ? 'these four weeks' : 'this week';
     if (!dryRun && !window.confirm(`Write ${what} to the roster now? Review the dry run above first if you haven't already.`)) {
@@ -559,7 +581,11 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
         return;
       }
       let people;
-      if (format === 'shift_list') {
+      if (format === 'rfds') {
+        const baseName = (departmentName || '').replace(/\s+aeromedical.*/i, '').trim() || 'Cairns';
+        const { people: rfdsP } = parseRfdsRoster(rawBuffer, baseName);
+        people = rfdsP;
+      } else if (format === 'shift_list') {
         // Saved code mappings are applied per shift name inside the parser,
         // since a day can hold several.
         people = parseShiftListRange(workbook, weekIndex, codeMap);
