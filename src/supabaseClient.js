@@ -5985,6 +5985,7 @@ export async function importRosterWeek(departmentId, people, refLists, { dryRun 
       || locations.find(l => l.location_id === nameMappings.location[key]);
   };
   const findActivity = (name) => {
+    if (!name) return null;
     const key = name.trim().toLowerCase();
     return activities.find(a => a.name.trim().toLowerCase() === key)
       || activities.find(a => a.activity_id === nameMappings.activity[key]);
@@ -6205,14 +6206,16 @@ export async function importRosterWeek(departmentId, people, refLists, { dryRun 
       for (const segment of resolved.segments || []) {
         const location = findLocation(segment.location);
         const activity = findActivity(segment.activity);
-        if (!location || !activity) {
-          const missing = [!location ? `location "${segment.location}"` : null, !activity ? `activity "${segment.activity}"` : null].filter(Boolean).join(' and ');
+        // activity is optional — RFDS and shift-only formats leave segment.activity unset
+        const activityMissing = segment.activity && !activity;
+        if (!location || activityMissing) {
+          const missing = [!location ? `location "${segment.location}"` : null, activityMissing ? `activity "${segment.activity}"` : null].filter(Boolean).join(' and ');
           results.push({
             ...entry,
             ok: false,
             reason: `Not found: ${missing}`,
             missingLocation: location ? null : segment.location,
-            missingActivity: activity ? null : segment.activity,
+            missingActivity: activityMissing ? segment.activity : null,
           });
           continue;
         }
@@ -6225,9 +6228,9 @@ export async function importRosterWeek(departmentId, people, refLists, { dryRun 
         // has no Intern section) — see jobForImportedShift.
         const isIntern = person.section === 'intern' || /intern/i.test(staff.rank || '');
         const namedJob = segment.job && jobTypes.find(j => j.active !== false && j.name.trim().toLowerCase() === segment.job.trim().toLowerCase()
-          && j.location_id === location.location_id && j.activity_id === activity.activity_id);
-        const job = namedJob || jobForImportedShift({ location_id: location.location_id, activity_id: activity.activity_id, start_time: segment.start, end_time: segment.end }, jobTypes, isIntern);
-        const assigned = { ...entry, action: 'assign', location: location.name, activity: activity.name, start: segment.start, end: segment.end, job: job?.name || null };
+          && j.location_id === location.location_id && j.activity_id === activity?.activity_id);
+        const job = namedJob || jobForImportedShift({ location_id: location.location_id, activity_id: activity?.activity_id ?? null, start_time: segment.start, end_time: segment.end }, jobTypes, isIntern);
+        const assigned = { ...entry, action: 'assign', location: location.name, activity: activity?.name ?? null, start: segment.start, end: segment.end, job: job?.name || null };
 
         if (dryRun) {
           results.push({ ...assigned, ok: true });
@@ -6249,7 +6252,7 @@ export async function importRosterWeek(departmentId, people, refLists, { dryRun 
             continue;
           }
         }
-        const { error: assignError } = await assignStaffFortnight(departmentId, date, staff.staff_id, shiftId, location.location_id, activity.activity_id, false, cardId);
+        const { error: assignError } = await assignStaffFortnight(departmentId, date, staff.staff_id, shiftId, location.location_id, activity?.activity_id ?? null, false, cardId);
         results.push({ ...assigned, ok: !assignError, error: assignError?.message });
       }
     }
@@ -6325,14 +6328,16 @@ async function importUnnamedAsUnfilled(departmentId, unnamedPeople, findLocation
       for (const segment of resolved.segments || []) {
         const location = findLocation(segment.location);
         const activity = findActivity(segment.activity);
-        if (!location || !activity) {
-          const missing = [!location ? `location "${segment.location}"` : null, !activity ? `activity "${segment.activity}"` : null].filter(Boolean).join(' and ');
+        // activity is optional — RFDS and shift-only formats leave segment.activity unset
+        const activityMissing = segment.activity && !activity;
+        if (!location || activityMissing) {
+          const missing = [!location ? `location "${segment.location}"` : null, activityMissing ? `activity "${segment.activity}"` : null].filter(Boolean).join(' and ');
           results.push({
             ...entry,
             ok: false,
             reason: `Not found: ${missing}`,
             missingLocation: location ? null : segment.location,
-            missingActivity: activity ? null : segment.activity,
+            missingActivity: activityMissing ? segment.activity : null,
           });
           continue;
         }
@@ -6341,9 +6346,9 @@ async function importUnnamedAsUnfilled(departmentId, unnamedPeople, findLocation
           continue;
         }
 
-        const job = jobForImportedShift({ location_id: location.location_id, activity_id: activity.activity_id, start_time: segment.start, end_time: segment.end }, jobTypes, person.section === 'intern');
-        const unfilled = { ...entry, ok: true, action: 'unfilled', gradeLabel, location: location.name, activity: activity.name, start: segment.start, end: segment.end, job: job?.name || null };
-        if (dutyActivityIds.has(activity.activity_id)) {
+        const job = jobForImportedShift({ location_id: location.location_id, activity_id: activity?.activity_id ?? null, start_time: segment.start, end_time: segment.end }, jobTypes, person.section === 'intern');
+        const unfilled = { ...entry, ok: true, action: 'unfilled', gradeLabel, location: location.name, activity: activity?.name ?? null, start: segment.start, end: segment.end, job: job?.name || null };
+        if (activity && dutyActivityIds.has(activity.activity_id)) {
           results.push({ ...unfilled, action: 'unfilled duty' });
           continue;
         }
@@ -6383,7 +6388,7 @@ async function importUnnamedAsUnfilled(departmentId, unnamedPeople, findLocation
             department_id: departmentId,
             date: toLocalDateStr(date),
             location_id: location.location_id,
-            activity_id: activity.activity_id,
+            activity_id: activity?.activity_id ?? null,
             shift_id: shiftId,
             start_time: segment.start,
             end_time: segment.end,

@@ -245,7 +245,17 @@ export function parseRfdsRoster(buffer, baseName) {
       return { date, rawShift: raw, resolvedShift: resolveCode(raw, location) };
     }).filter(Boolean);
 
-    const entry = { rawLabel: colB, section: location, days };
+    // Normalise "Surname, Firstname" → "Firstname Surname" so the rawLabel
+    // matches staff names created by getRfdsAllPeople (first-last format).
+    const rawNorm = (() => {
+      const r = colB.replace(/^\*\s*/, '');
+      const ci = r.indexOf(',');
+      if (ci === -1) return r.trim();
+      const surname = r.slice(0, ci).replace(/\s*\(.*?\)\s*/g, '').trim();
+      const given = r.slice(ci + 1).trim().split(/\s+/)[0];
+      return given ? `${given} ${surname}` : surname;
+    })();
+    const entry = { rawLabel: rawNorm, section: location, days };
     people.push(entry);
     prevEntry = entry;
   }
