@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import { AlertCircle, Loader, Upload, X } from 'lucide-react';
-import { importRosterWeek, createStaff, updateStaffFTE, updateStaffPayrollNumber, updateDepartmentRosterImportFormat, getRosterImportMappings, saveRosterImportMapping, deleteRosterImportMapping } from './supabaseClient';
+import { importRosterWeek, createStaff, updateStaffFTE, updateStaffPayrollNumber, updateDepartmentRosterImportFormat, getRosterImportMappings, saveRosterImportMapping, deleteRosterImportMapping, upsertRfdsdutyAssignments } from './supabaseClient';
 import { getWeekDateRanges, parseRosterWeek, applyCodeMappings, applyPrimaryAllocation, resolveShiftCode, resolveRmoShiftCode, resolveInternShiftCode, getClassicStaffRoster, matchStaffName, suggestStaffMatches, cleanStaffLabel, staffLabelKey } from './rosterExcelImport';
 import { getEdSheetNames, getEdWeekDateRanges, parseEdWeek, getEdStaffRoster, resolveEdShiftCode } from './edRosterExcelImport';
 import { getShiftListDateRanges, parseShiftListRange, getShiftListStaffRoster } from './shiftListRosterExcelImport';
@@ -10,7 +10,7 @@ import { getAdminSheets, getAdminWeekRanges, parseAdminRange, getAdminStaffRoste
 import { getMareebaSheets, getMareebaWeekRanges, parseMareebaRange, getMareebaStaffRoster } from './mareebaRosterExcelImport';
 import { getGastroSheets, getGastroWeekRanges, parseGastroRange, getGastroStaffRoster } from './gastroRosterExcelImport';
 import { getTullySheets, getTullyWeekRanges, parseTullyRange, applyTullyMappings, getTullyStaffRoster, tullyStaffTabs } from './tullyRosterExcelImport';
-import { parseRfdsRoster, getRfdsAllPeople } from './rfdsRosterExcelImport';
+import { parseRfdsRoster, getRfdsAllPeople, rfdsDutyKey } from './rfdsRosterExcelImport';
 
 // The classic format has a separate code table per section (consultant /
 // RMO / intern) — the known half of a split code could be from any of
@@ -632,6 +632,26 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
         { dryRun, addUnnamedAsUnfilled, onCallChoices, keepOnCall, onProgress: (current, total) => setImportProgress({ current, total }) }
       );
       if (importError) throw importError;
+
+      // RFDS: after a real write, create duty assignments for D1/N crew.
+      if (format === 'rfds' && !dryRun) {
+        const allStaff = [...staffList, ...extraStaff];
+        const dutyRows = [];
+        for (const person of people) {
+          const staff = allStaff.find(s => s.name.trim().toLowerCase() === person.rawLabel.trim().toLowerCase());
+          if (!staff) continue;
+          for (const day of person.days) {
+            if (!day.rawShift || !day.resolvedShift?.segments) continue;
+            const key = rfdsDutyKey(person.section, day.rawShift);
+            if (!key) continue;
+            // DD/MM/YYYY → YYYY-MM-DD
+            const [dd, mm, yyyy] = day.date.split('/');
+            dutyRows.push({ department_id: departmentId, date: `${yyyy}-${mm}-${dd}`, duty_type: key, staff_id: staff.staff_id });
+          }
+        }
+        if (dutyRows.length) await upsertRfdsdutyAssignments(dutyRows);
+      }
+
       setResults(data);
       setDeletionSummary(nextDeletionSummary);
       setWasDryRun(dryRun);

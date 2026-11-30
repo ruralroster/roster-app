@@ -401,6 +401,16 @@ function sessionForDutyTimes(startTime, endTime) {
 // was reverted; see the Duty Assignments panel's own on-call summary in
 // officer-roster-view-supabase.jsx instead), but harmless to keep and
 // still shown in Settings in case that's wanted again later.
+// Bulk-upsert duty assignments for the RFDS import.
+// rows: [{ department_id, date ('YYYY-MM-DD'), duty_type (key), staff_id }]
+export async function upsertRfdsdutyAssignments(rows) {
+  if (!rows.length) return { error: null };
+  const { error } = await supabase
+    .from('duty_assignments')
+    .upsert(rows, { onConflict: 'department_id,date,duty_type' });
+  return { error };
+}
+
 export async function createDutyType(departmentId, label, countsAsOnCall, sortOrder, startTime = null, endTime = null, abbreviation = null) {
   try {
     const key = slugifyDutyTypeKey(label);

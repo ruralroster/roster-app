@@ -42,6 +42,26 @@ import * as XLSX from 'xlsx';
 export const AERO_SHIFT_CODES = new Set(['D1','N','D2','SBYD','SBYN','NGT','UNCX','DMD','DMN','DTD','DTN']);
 export const PHC_SHIFT_CODES  = new Set(['THD','THN','THD2','THHS','THDA','THDP','TPHC','PHC','PHCM','QE','QEJ','QL','OCCE','RSQ','NP']);
 
+// Maps (section, rawShift) → duty type key for Cairns Aeromedical.
+// D1 crew are the duty team; N crew take over at night.
+// D2, SBYD, SBYN don't hold a duty slot.
+export function rfdsDutyKey(section, rawShift) {
+  const shift = (rawShift || '').replace(/^\*/, '').trim();
+  if (shift === 'D1') {
+    if (section === 'Medical Officers') return 'day_mo';
+    if (section === 'Nursing')          return 'day_nurse';
+    if (section === 'Pilots')           return 'day_pilot';
+    if (section === 'Telehealth')       return 'day_telehealth';
+  }
+  if (shift === 'N') {
+    if (section === 'Medical Officers') return 'night_mo';
+    if (section === 'Nursing')          return 'night_nurse';
+    if (section === 'Pilots')           return 'night_pilot';
+    if (section === 'Telehealth')       return 'night_telehealth';
+  }
+  return null;
+}
+
 // 'aero' | 'phc' | 'both' | 'other' (leave/away only)
 export function classifyDoctor(dayCodes) {
   const hasAero = dayCodes.some(c => AERO_SHIFT_CODES.has(c));
