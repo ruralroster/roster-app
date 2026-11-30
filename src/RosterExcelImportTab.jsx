@@ -599,9 +599,13 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
       }
       let people;
       if (format === 'rfds') {
-        const baseName = (departmentName || '').replace(/\s+aeromedical.*/i, '').trim() || 'Cairns';
+        const baseName = (departmentName || '').replace(/\s+(aeromedical|phc|primary health care).*/i, '').trim() || 'Cairns';
         const { people: rfdsP } = parseRfdsRoster(rawBuffer, baseName);
-        people = rfdsP;
+        // Only import people who have a staff record in this department —
+        // the spreadsheet covers all bases and both PHC/aeromedical streams,
+        // so unmatched names are simply not part of this department.
+        const knownNames = new Set([...staffList, ...extraStaff].map(s => s.name.trim().toLowerCase()));
+        people = rfdsP.filter(p => knownNames.has(p.rawLabel.trim().toLowerCase()));
       } else if (format === 'shift_list') {
         // Saved code mappings are applied per shift name inside the parser,
         // since a day can hold several.

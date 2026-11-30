@@ -5574,12 +5574,13 @@ export async function assignStaffFortnight(departmentId, date, staffId, shiftId,
   const dateStr = toLocalDateStr(date);
 
   try {
-    const { data: dutyType, error: dutyTypeError } = await supabase
+    // No activity → no duty type to look up (duty types are activity-based)
+    const { data: dutyType, error: dutyTypeError } = activityId ? await supabase
       .from('duty_types')
       .select('key')
       .eq('department_id', departmentId)
       .eq('activity_type_id', activityId)
-      .maybeSingle();
+      .maybeSingle() : { data: null, error: null };
     if (dutyTypeError) throw dutyTypeError;
 
     if (dutyType) {
@@ -5596,14 +5597,16 @@ export async function assignStaffFortnight(departmentId, date, staffId, shiftId,
     const [{ data: candidateTaRows, error: findError }, { data: shift, error: shiftError }, { data: staffRow, error: staffError }] = await Promise.all([
       theatreActivityIdOverride
         ? { data: null, error: null }
-        : supabase
-            .from('theatre_activities')
-            .select('theatre_activity_id, start_time, end_time')
-            .eq('department_id', departmentId)
-            .eq('date', dateStr)
-            .eq('location_id', locationId)
-            .eq('activity_id', activityId)
-            .order('theatre_activity_id'),
+        : (() => {
+            let q = supabase
+              .from('theatre_activities')
+              .select('theatre_activity_id, start_time, end_time')
+              .eq('department_id', departmentId)
+              .eq('date', dateStr)
+              .eq('location_id', locationId);
+            q = activityId ? q.eq('activity_id', activityId) : q.is('activity_id', null);
+            return q.order('theatre_activity_id');
+          })(),
       supabase.from('shifts').select('start_time, end_time').eq('shift_id', shiftId).single(),
       supabase.from('staff').select('rank').eq('staff_id', staffId).single(),
     ]);
