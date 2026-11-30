@@ -5703,14 +5703,16 @@ export async function assignStaffFortnight(departmentId, date, staffId, shiftId,
     // them somewhere they weren't asked to go.
     const shiftGroups = getSessionGroups(shift);
     if (!theatreActivityIdOverride && shiftGroups.length > 1) {
-      const { data: siblings, error: siblingsError } = await supabase
+      const siblingsQ = supabase
         .from('theatre_activities')
         .select('theatre_activity_id, start_time, end_time')
         .eq('department_id', departmentId)
         .eq('date', dateStr)
         .eq('location_id', locationId)
-        .eq('activity_id', activityId)
         .neq('theatre_activity_id', theatreActivityId);
+      const { data: siblings, error: siblingsError } = await (activityId
+        ? siblingsQ.eq('activity_id', activityId)
+        : siblingsQ.is('activity_id', null));
       if (siblingsError) throw siblingsError;
 
       for (const sibling of siblings || []) {
