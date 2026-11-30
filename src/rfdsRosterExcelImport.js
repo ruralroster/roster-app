@@ -169,9 +169,10 @@ export function parseRfdsRoster(buffer, baseName) {
     const colA = String(row[0] || '').trim();
     const colB = String(row[1] || '').trim();
 
-    // Col A: base header
+    // Col A: base header — exact match only, so "Cairns Primary Health Care"
+    // doesn't get pulled in when importing "Cairns" Aeromedical.
     if (colA) {
-      inBase = colA.toLowerCase().startsWith(baseNorm);
+      inBase = colA.toLowerCase() === baseNorm;
       if (!inBase) { prevEntry = null; continue; }
       currentLocation = null;
       prevEntry = null;
