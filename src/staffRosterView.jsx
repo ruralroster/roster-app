@@ -1386,7 +1386,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                 <div className="bg-white rounded-lg shadow-xl p-6 mb-6">
                   <h2 className="font-bold mb-3" style={{ fontFamily: "'Comic Neue', cursive", color: '#f97316', fontSize: '1.75rem' }}>{department?.roster_import_format === 'rfds' ? 'First On' : 'On-Call'}</h2>
                   {todayOnCall.length === 0 ? (
-                    <p className="text-sm text-gray-500">No on-call roster set for this date.</p>
+                    <p className="text-sm text-gray-500">{department?.roster_import_format === 'rfds' ? 'No First On roster set for this date.' : 'No on-call roster set for this date.'}</p>
                   ) : (
                     <div className="grid grid-cols-2 gap-3">
                       {dutyTypes.map(dutyType => {
@@ -1410,6 +1410,27 @@ export default function StaffRosterView({ departmentId, staffId }) {
                     </div>
                   )}
                 </div>
+
+                {/* Critical Numbers — shown only when enabled in department settings */}
+                {(() => {
+                  const cn = department?.critical_numbers;
+                  if (!cn?.enabled) return null;
+                  const nums = (cn.numbers || []).filter(n => n.label && n.phone);
+                  if (!nums.length) return null;
+                  return (
+                    <div className="bg-white rounded-lg shadow-xl p-6 mb-6">
+                      <h2 className="font-bold mb-3" style={{ fontFamily: "'Comic Neue', cursive", color: '#dc2626', fontSize: '1.75rem' }}>Critical Numbers</h2>
+                      <div className="space-y-2">
+                        {nums.map((n, i) => (
+                          <div key={i} className="flex items-center justify-between p-3 rounded-lg border border-red-100 bg-red-50">
+                            <span className="text-sm font-semibold text-gray-800">{n.label}</span>
+                            <a href={`tel:${n.phone.replace(/\s/g, '')}`} className="text-sm font-medium text-red-700 hover:underline">{n.phone}</a>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* My allocations for today — a flat, ungrouped summary of
                     every assignment this staff member has on this date,
@@ -3228,19 +3249,21 @@ export default function StaffRosterView({ departmentId, staffId }) {
             )}
             <div className="text-[10px] font-semibold mt-0.5">Export</div>
           </button>
-          <button
-            onClick={handleOpenCoffeeModal}
-            className="relative flex-1 py-4 text-center text-gray-600 hover:text-gray-900 transition"
-            title={coffeeAttentionList.length > 0 ? `Coffee orders for today — ${coffeeAttentionList.length} need an order` : 'Coffee orders for today'}
-          >
-            <Coffee size={20} className="mx-auto" />
-            {coffeeAttentionList.length > 0 && (
-              <span className="absolute top-2 left-1/2 ml-2 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold leading-[18px] text-center">
-                {coffeeAttentionList.length}
-              </span>
-            )}
-            <div className="text-[10px] font-semibold mt-0.5">Coffee</div>
-          </button>
+          {department?.show_coffee !== false && (
+            <button
+              onClick={handleOpenCoffeeModal}
+              className="relative flex-1 py-4 text-center text-gray-600 hover:text-gray-900 transition"
+              title={coffeeAttentionList.length > 0 ? `Coffee orders for today — ${coffeeAttentionList.length} need an order` : 'Coffee orders for today'}
+            >
+              <Coffee size={20} className="mx-auto" />
+              {coffeeAttentionList.length > 0 && (
+                <span className="absolute top-2 left-1/2 ml-2 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold leading-[18px] text-center">
+                  {coffeeAttentionList.length}
+                </span>
+              )}
+              <div className="text-[10px] font-semibold mt-0.5">Coffee</div>
+            </button>
+          )}
           <button
             onClick={() => setShowSearch(true)}
             className="flex-1 py-4 text-center text-gray-600 hover:text-gray-900 transition"

@@ -5409,6 +5409,30 @@ export async function updateDepartmentCoffeePlace(departmentId, coffeePlaceName,
   }
 }
 
+export async function updateDepartmentCriticalNumbers(departmentId, criticalNumbers) {
+  try {
+    const { error } = await supabase
+      .from('departments')
+      .update({ critical_numbers: criticalNumbers })
+      .eq('department_id', departmentId);
+    return { error };
+  } catch (err) {
+    return { error: err };
+  }
+}
+
+export async function updateDepartmentShowCoffee(departmentId, showCoffee) {
+  try {
+    const { error } = await supabase
+      .from('departments')
+      .update({ show_coffee: showCoffee })
+      .eq('department_id', departmentId);
+    return { error };
+  } catch (err) {
+    return { error: err };
+  }
+}
+
 // Which Excel roster layout this department's Import tab uses (see
 // migrations/2026-09-01_department_roster_import_format.sql) — a plain
 // department setting, changed only by a super-admin from

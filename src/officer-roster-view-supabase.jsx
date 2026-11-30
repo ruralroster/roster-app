@@ -103,6 +103,8 @@ import { createTheatreActivity,
   updateStaffAssignmentLeaveCode,
   updateDepartmentPayCentreNumber,
   updateDepartmentCoffeePlace,
+  updateDepartmentCriticalNumbers,
+  updateDepartmentShowCoffee,
   updateDepartmentSessionTimes,
   getAllStaffAssignmentsForRange,
   getDutyAssignmentsForRange,
@@ -414,6 +416,10 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
   const [coffeePlaceNameInput, setCoffeePlaceNameInput] = useState('');
   const [coffeePlacePhoneInput, setCoffeePlacePhoneInput] = useState('');
   const [savingCoffeePlace, setSavingCoffeePlace] = useState(false);
+  const [criticalNumbers, setCriticalNumbers] = useState({ enabled: false, numbers: [] });
+  const [savingCriticalNumbers, setSavingCriticalNumbers] = useState(false);
+  const [showCoffeeToggle, setShowCoffeeToggle] = useState(true);
+  const [savingShowCoffee, setSavingShowCoffee] = useState(false);
   // Morning/Afternoon/Night boundary times (see
   // migrations/2026-08-31_department_session_times.sql) — local edit
   // buffer matching the shape getDepartmentSessionBoundaries returns.
@@ -449,6 +455,8 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
         setPayCentreNumberInput(result.department?.pay_centre_number || '');
         setCoffeePlaceNameInput(result.department?.coffee_place_name || '');
         setCoffeePlacePhoneInput(result.department?.coffee_place_phone || '');
+        setCriticalNumbers(result.department?.critical_numbers || { enabled: false, numbers: [] });
+        setShowCoffeeToggle(result.department?.show_coffee !== false);
         setSessionBoundariesInput(getDepartmentSessionBoundaries(result.department));
         setError(null);
       } catch (err) {
@@ -2159,6 +2167,20 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
     } finally {
       setSavingPayCentreNumber(false);
     }
+  };
+
+  const handleSaveCriticalNumbers = async (updated) => {
+    setSavingCriticalNumbers(true);
+    const { error } = await updateDepartmentCriticalNumbers(departmentId, updated);
+    if (!error) setCriticalNumbers(updated);
+    setSavingCriticalNumbers(false);
+  };
+
+  const handleToggleShowCoffee = async (val) => {
+    setSavingShowCoffee(true);
+    const { error } = await updateDepartmentShowCoffee(departmentId, val);
+    if (!error) setShowCoffeeToggle(val);
+    setSavingShowCoffee(false);
   };
 
   const handleSaveCoffeePlace = async () => {
@@ -6206,6 +6228,76 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                   {savingCoffeePlace ? 'Saving...' : 'Save'}
                 </button>
                 <p className="text-xs text-gray-500 mt-2">Where the staff view's Coffee Orders summary texts the order to.</p>
+              </div>
+
+              {/* Coffee button toggle */}
+              <div className="mb-6 p-4 bg-amber-50 rounded-lg border border-amber-200">
+                <p className="text-xs font-semibold text-amber-900 uppercase mb-2">Coffee Tab</p>
+                <label className="flex items-center gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={showCoffeeToggle}
+                    disabled={savingShowCoffee}
+                    onChange={e => handleToggleShowCoffee(e.target.checked)}
+                    className="w-4 h-4 accent-amber-600"
+                  />
+                  <span className="text-sm text-gray-700">Show Coffee tab on staff view</span>
+                </label>
+                <p className="text-xs text-gray-500 mt-2">Turn off for departments where the Coffee Orders feature isn't used (e.g. bases with their own coffee machine).</p>
+              </div>
+
+              {/* Critical Numbers */}
+              <div className="mb-6 p-4 bg-red-50 rounded-lg border border-red-200">
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-xs font-semibold text-red-900 uppercase">Critical Numbers</p>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={criticalNumbers.enabled}
+                      disabled={savingCriticalNumbers}
+                      onChange={e => handleSaveCriticalNumbers({ ...criticalNumbers, enabled: e.target.checked })}
+                      className="w-4 h-4 accent-red-600"
+                    />
+                    <span className="text-xs text-gray-600">Show on staff view</span>
+                  </label>
+                </div>
+                {[0, 1, 2].map(i => {
+                  const num = criticalNumbers.numbers[i] || { label: '', phone: '' };
+                  return (
+                    <div key={i} className="grid grid-cols-2 gap-2 mb-2">
+                      <input
+                        type="text"
+                        placeholder={`Label ${i + 1} (e.g. 'Retrieval')`}
+                        value={num.label}
+                        onChange={e => {
+                          const nums = [0, 1, 2].map(j => criticalNumbers.numbers[j] || { label: '', phone: '' });
+                          nums[i] = { ...nums[i], label: e.target.value };
+                          setCriticalNumbers({ ...criticalNumbers, numbers: nums.filter(n => n.label || n.phone) });
+                        }}
+                        className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                      />
+                      <input
+                        type="tel"
+                        placeholder="Phone number"
+                        value={num.phone}
+                        onChange={e => {
+                          const nums = [0, 1, 2].map(j => criticalNumbers.numbers[j] || { label: '', phone: '' });
+                          nums[i] = { ...nums[i], phone: e.target.value };
+                          setCriticalNumbers({ ...criticalNumbers, numbers: nums.filter(n => n.label || n.phone) });
+                        }}
+                        className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                      />
+                    </div>
+                  );
+                })}
+                <button
+                  onClick={() => handleSaveCriticalNumbers(criticalNumbers)}
+                  disabled={savingCriticalNumbers}
+                  className="w-full px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-medium rounded-lg transition text-sm mt-1"
+                >
+                  {savingCriticalNumbers ? 'Saving...' : 'Save'}
+                </button>
+                <p className="text-xs text-gray-500 mt-2">Up to 3 phone numbers shown at the top of the staff day view.</p>
               </div>
 
               <div className="mb-6 p-4 bg-teal-50 rounded-lg">
