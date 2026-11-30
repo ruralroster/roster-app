@@ -36,6 +36,22 @@ import * as XLSX from 'xlsx';
 // rawShift, resolvedShift: { segments | leaveCode | availability | null } }] }
 // matching the standard importRosterWeek contract.
 
+// ── Stream classification ─────────────────────────────────────────────────
+// Used to pre-sort Medical Officers in Check for Missing Staff so only the
+// right doctors are offered for each department.
+export const AERO_SHIFT_CODES = new Set(['D1','N','D2','SBYD','SBYN','NGT','UNCX','DMD','DMN','DTD','DTN']);
+export const PHC_SHIFT_CODES  = new Set(['THD','THN','THD2','THHS','THDA','THDP','TPHC','PHC','PHCM','QE','QEJ','QL','OCCE','RSQ','NP']);
+
+// 'aero' | 'phc' | 'both' | 'other' (leave/away only)
+export function classifyDoctor(dayCodes) {
+  const hasAero = dayCodes.some(c => AERO_SHIFT_CODES.has(c));
+  const hasPHC  = dayCodes.some(c => PHC_SHIFT_CODES.has(c));
+  if (hasAero && hasPHC) return 'both';
+  if (hasAero) return 'aero';
+  if (hasPHC)  return 'phc';
+  return 'other';
+}
+
 // ── "Away at another base" codes ─────────────────────────────────────────
 // These fill a person's row on days they're at a different base. Skip them.
 const AWAY_CODES = new Set([
@@ -241,26 +257,42 @@ export function parseRfdsRoster(buffer, baseName) {
  * Everyone named in the base's section, for "Check for Missing Staff".
  * Returns [{ rawLabel, name, section, rank }].
  */
-export function getRfdsAllPeople(buffer, baseName) {
+/**
+ * Everyone named in the base's section, for "Check for Missing Staff".
+ * Returns [{ rawLabel, name, section, rank, fte, stream }].
+ *
+ * stream: 'aero' | 'phc' | 'both' | 'other'
+ *   Medical Officers are classified by their actual shift codes so the
+ *   import tab can pre-tick the right ones for each RFDS department and
+ *   flag PHC-only doctors for Cairns PHC instead.
+ *
+ * nurseRank: the rank name to use for the Nursing section. Pass
+ *   'Flight Nurse' for Aeromedical, 'PHC Nurse' for PHC.
+ */
+export function getRfdsAllPeople(buffer, baseName, { nurseRank = 'Flight Nurse' } = {}) {
   const { people } = parseRfdsRoster(buffer, baseName);
   return people.map(p => {
-    // Strip leading * and training notes, e.g. "* Beath (200), Mike" → "Mike Beath"
+    // Strip leading * and aircraft notes, e.g. "* Beath (200), Mike" → "Mike Beath"
     const raw = p.rawLabel.replace(/^\*\s*/, '');
-    // Name is "Surname (aircraft), Firstname" or "Firstname, Surname"
     const commaIdx = raw.indexOf(',');
     let name = raw;
     if (commaIdx > -1) {
       const before = raw.slice(0, commaIdx).replace(/\s*\(.*?\)\s*/g, '').trim();
-      const after = raw.slice(commaIdx + 1).trim().split(/\s+/)[0]; // first name only
+      const after = raw.slice(commaIdx + 1).trim().split(/\s+/)[0];
       name = after ? `${after} ${before}` : before;
     }
     const rank = {
       'Pilots': 'Pilot',
-      'Nursing': 'Flight Nurse',
+      'Nursing': nurseRank,
       'Medical Officers': 'Medical Officer',
       'Telehealth': 'Telehealth MO',
       'DTOs': 'DTO',
     }[p.section] || 'Medical Officer';
-    return { rawLabel: p.rawLabel, name, section: p.section, rank, fte: 1.0 };
+
+    // Classify MOs by their actual codes so the import tab can pre-sort them.
+    const dayCodes = p.days.map(d => d.rawShift).filter(Boolean);
+    const stream = p.section === 'Medical Officers' ? classifyDoctor(dayCodes) : 'aero';
+
+    return { rawLabel: p.rawLabel, name, section: p.section, rank, fte: 1.0, stream };
   });
 }

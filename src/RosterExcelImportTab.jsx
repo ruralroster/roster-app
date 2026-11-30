@@ -374,13 +374,30 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
       return;
     }
     if (format === 'rfds') {
-      const baseName = (departmentName || '').replace(/\s+aeromedical.*/i, '').trim() || 'Cairns';
-      const missing = getRfdsAllPeople(rawBuffer, baseName)
+      const isPHC = /phc|primary health/i.test(departmentName);
+      const baseName = (departmentName || '').replace(/\s+(aeromedical|phc|primary health care).*/i, '').trim() || 'Cairns';
+      const nurseRank = isPHC ? 'PHC Nurse' : 'Flight Nurse';
+      const missing = getRfdsAllPeople(rawBuffer, baseName, { nurseRank })
         .filter(p => !mappedLabels.has(staffLabelKey(p.rawLabel)) && !matchStaffName(p.name, knownStaff))
         .map(p => {
           const rank = staffRanks.some(r => r.rank === p.rank) ? p.rank : staffRanks[0]?.rank || '';
           const suggestedStaff = suggestStaffMatches(p.name, knownStaff);
-          return { rawLabel: p.rawLabel, name: p.name, fte: p.fte, suggestedRank: p.rank, rank, create: suggestedStaff.length === 0, suggestedStaff };
+          // For MOs: pre-tick aero/both for Aeromedical depts, phc/both for PHC depts.
+          // PHC-only doctors in an Aeromedical import are shown but unticked, with a note.
+          const streamOk = p.section !== 'Medical Officers' ? true
+            : isPHC ? (p.stream === 'phc' || p.stream === 'both')
+            : (p.stream === 'aero' || p.stream === 'both');
+          const streamNote = p.section === 'Medical Officers' && !streamOk
+            ? (isPHC ? 'Aeromedical only — add to Aeromedical dept instead' : 'PHC stream — add to Cairns PHC instead')
+            : p.section === 'Medical Officers' && p.stream === 'both' ? 'Works both streams'
+            : p.section === 'Medical Officers' && p.stream === 'other' ? 'No shifts this period — confirm before adding'
+            : null;
+          return {
+            rawLabel: p.rawLabel, name: p.name, fte: p.fte,
+            suggestedRank: p.rank, rank,
+            create: streamOk && suggestedStaff.length === 0,
+            suggestedStaff, streamNote,
+          };
         });
       setMissingStaff(missing);
       return;
@@ -872,7 +889,7 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
                   {missingStaff.length} {missingStaff.length === 1 ? 'person' : 'people'} in this file have no staff record yet:
                 </p>
                 {missingStaff.map((p, i) => (
-                  <div key={p.rawLabel} className="flex flex-wrap items-center gap-2 bg-white p-2 rounded border border-gray-200">
+                  <div key={p.rawLabel} className={`flex flex-wrap items-center gap-2 p-2 rounded border ${p.streamNote && !p.create ? 'bg-amber-50 border-amber-200' : 'bg-white border-gray-200'}`}>
                     <input
                       type="checkbox"
                       checked={p.create}
@@ -909,6 +926,9 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
                         <option key={r.rule_id} value={r.rank}>{r.rank}</option>
                       ))}
                     </select>
+                    {p.streamNote && (
+                      <span className="text-xs basis-full text-amber-700 italic">{p.streamNote}</span>
+                    )}
                     {p.suggestedStaff?.map(st => (
                       <span key={st.staff_id} className="text-xs text-purple-900 basis-full flex items-center gap-2">
                         Is this {st.name}?
