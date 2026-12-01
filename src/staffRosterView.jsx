@@ -1395,7 +1395,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                         const nowMins = new Date().getHours() * 60 + new Date().getMinutes();
                         const inWindow = (st, et) => {
                           if (!st || !et) return true;
-                          const s = parseInt(st) * 60 + parseInt(st.slice(3));
+                          const s = (parseInt(st) * 60 + parseInt(st.slice(3)) - 30 + 1440) % 1440;
                           const e = parseInt(et) * 60 + parseInt(et.slice(3));
                           return s < e ? nowMins >= s && nowMins < e : nowMins >= s || nowMins < e;
                         };
