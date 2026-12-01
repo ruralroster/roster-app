@@ -660,9 +660,16 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
       if (format === 'rfds' && !dryRun) {
         const allStaff = [...staffList, ...extraStaff];
         const dutyRows = [];
+        const noAccountNames = new Set();
+        const noShiftNames = new Set();
         for (const person of people) {
           const staff = allStaff.find(s => s.name.trim().toLowerCase() === person.rawLabel.trim().toLowerCase());
-          if (!staff) continue;
+          if (!staff) {
+            // Check if this person has any duty-eligible shift — if so, flag as missing account
+            const hasDutyShift = person.days.some(d => d.rawShift && rfdsDutyKey(person.section, d.rawShift));
+            if (hasDutyShift) noAccountNames.add(`${person.rawLabel} (${person.section})`);
+            continue;
+          }
           for (const day of person.days) {
             if (!day.rawShift || !day.resolvedShift?.segments) continue;
             const key = rfdsDutyKey(person.section, day.rawShift);
@@ -679,11 +686,12 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
         const dutyMap = new Map();
         for (const row of dutyRows) dutyMap.set(`${row.date}|${row.duty_type}`, row);
         const dedupedDutyRows = [...dutyMap.values()];
+        const missingAccounts = [...noAccountNames];
         if (dedupedDutyRows.length) {
           const { error: dutyError } = await upsertRfdsdutyAssignments(dedupedDutyRows);
-          setDutyAssignmentResult({ count: dedupedDutyRows.length, error: dutyError ? dutyError.message || String(dutyError) : null });
+          setDutyAssignmentResult({ count: dedupedDutyRows.length, error: dutyError ? dutyError.message || String(dutyError) : null, missingAccounts });
         } else {
-          setDutyAssignmentResult({ count: 0, error: null });
+          setDutyAssignmentResult({ count: 0, error: null, missingAccounts });
         }
       }
 
@@ -1134,12 +1142,19 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
       )}
 
       {dutyAssignmentResult && !wasDryRun && (
-        <div className={`mb-3 p-3 rounded-lg text-sm font-medium ${dutyAssignmentResult.error ? 'bg-red-50 border border-red-200 text-red-800' : 'bg-green-50 border border-green-200 text-green-800'}`}>
-          {dutyAssignmentResult.error
-            ? `First On assignments failed: ${dutyAssignmentResult.error}`
-            : dutyAssignmentResult.count === 0
-              ? 'No First On assignments to create (no D1/N duty codes in range).'
-              : `${dutyAssignmentResult.count} First On assignment${dutyAssignmentResult.count === 1 ? '' : 's'} written.`}
+        <div className={`mb-3 p-3 rounded-lg text-sm ${dutyAssignmentResult.error ? 'bg-red-50 border border-red-200 text-red-800' : 'bg-green-50 border border-green-200 text-green-800'}`}>
+          <p className="font-medium">
+            {dutyAssignmentResult.error
+              ? `First On assignments failed: ${dutyAssignmentResult.error}`
+              : dutyAssignmentResult.count === 0
+                ? 'No First On assignments to create (no D1/N duty codes in range).'
+                : `${dutyAssignmentResult.count} First On assignment${dutyAssignmentResult.count === 1 ? '' : 's'} written.`}
+          </p>
+          {dutyAssignmentResult.missingAccounts?.length > 0 && (
+            <p className="mt-1 text-xs opacity-80">
+              No account (skipped): {dutyAssignmentResult.missingAccounts.join(', ')}
+            </p>
+          )}
         </div>
       )}
 
