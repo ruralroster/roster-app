@@ -39,8 +39,11 @@ import * as XLSX from 'xlsx';
 // ── Stream classification ─────────────────────────────────────────────────
 // Used to pre-sort Medical Officers in Check for Missing Staff so only the
 // right doctors are offered for each department.
-export const AERO_SHIFT_CODES = new Set(['D1','N','D2','SBYD','SBYN','NGT','UNCX','DMD','DMN','DTD','DTN']);
-export const PHC_SHIFT_CODES  = new Set(['THD','THN','THD2','THHS','THDA','THDP','TPHC','PHC','PHCM','QE','QEJ','QL','OCCE','RSQ','NP']);
+// THD/THN/THD2/THHS/THDA/THDP are RFDS telehealth shifts — they count as
+// aeromedical, not PHC, so an MO doing mostly telehealth duty (like Joshua
+// Lightfoot) is correctly pre-ticked for the Aeromedical dept.
+export const AERO_SHIFT_CODES = new Set(['D1','N','D2','SBYD','SBYN','NGT','UNCX','DMD','DMN','DTD','DTN','THD','THN','THD2','THHS','THDA','THDP']);
+export const PHC_SHIFT_CODES  = new Set(['TPHC','PHC','PHCM','QE','QEJ','QL','OCCE','RSQ','NP']);
 
 // Maps (section, rawShift) → duty type key for Cairns Aeromedical.
 // D1 crew are the duty team; N crew take over at night.
