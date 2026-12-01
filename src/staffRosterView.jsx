@@ -1394,7 +1394,16 @@ export default function StaffRosterView({ departmentId, staffId }) {
                       if (!FLIGHT_LOCS.includes(loc)) continue;
                       (byLoc[loc] = byLoc[loc] || []).push(a);
                     }
-                    const activeLocs = FLIGHT_LOCS.filter(l => byLoc[l]?.length);
+                    const nowMins = new Date().getHours() * 60 + new Date().getMinutes();
+                    const shiftActive = (st, et) => {
+                      if (!st || !et) return true;
+                      const s = parseInt(st) * 60 + parseInt(st.slice(3));
+                      const e = parseInt(et) * 60 + parseInt(et.slice(3));
+                      return s < e ? nowMins >= s && nowMins < e : nowMins >= s || nowMins < e;
+                    };
+                    const activeLocs = FLIGHT_LOCS.filter(l =>
+                      byLoc[l]?.some(a => shiftActive(a.shifts?.start_time?.slice(0,5), a.shifts?.end_time?.slice(0,5)))
+                    );
                     if (!activeLocs.length) return <p className="text-sm text-gray-500">No flights rostered for this date.</p>;
                     return (
                       <div className="space-y-4">
@@ -1531,7 +1540,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                                 <div className="flex gap-1">
                                   {sessions.map(g => (
                                     <span key={g} className="px-2 py-0.5 bg-orange-100 text-orange-800 text-xs font-semibold rounded-full">
-                                      {department?.roster_import_format === 'rfds' ? { morning: 'Day 1', afternoon: 'Day 2', night: 'Night' }[g] : SESSION_GROUP_LABELS[g].replace(' Allocations', '')}
+                                      {department?.roster_import_format === 'rfds' ? { morning: 'Day', afternoon: 'Day 2', night: 'Night' }[g] : SESSION_GROUP_LABELS[g].replace(' Allocations', '')}
                                     </span>
                                   ))}
                                 </div>
@@ -1641,7 +1650,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                   byLocationActivity.sort((a, b) => placeOf(a) - placeOf(b));
 
                   return (
-                    <CollapsibleSection key={groupKey} title={department?.roster_import_format === 'rfds' ? ({ morning: 'Day 1', afternoon: 'Day 2', night: 'Night' })[groupKey] : SESSION_GROUP_LABELS[groupKey]}>
+                    <CollapsibleSection key={groupKey} title={department?.roster_import_format === 'rfds' ? ({ morning: 'Day', afternoon: 'Day 2', night: 'Night' })[groupKey] : SESSION_GROUP_LABELS[groupKey]}>
                       {byLocationActivity.length === 0 ? (
                         <p className="text-sm text-gray-500">No assignments.</p>
                       ) : (

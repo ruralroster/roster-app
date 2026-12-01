@@ -85,5 +85,19 @@ BEGIN
   JOIN job_types jt ON jt.department_id = v_dept AND jt.name = x.job_name
   WHERE NOT EXISTS (SELECT 1 FROM job_places WHERE job_type_id = jt.job_type_id AND role = x.role);
 
+  -- ── Session boundaries ───────────────────────────────────────────────────
+  -- Default night window is 20:00–08:00; that makes Day shifts (06:00–18:00)
+  -- overlap the night window because they START at 06:00 which is before
+  -- 08:00. Set RFDS-appropriate boundaries so Day, Day 2, Night each fall in
+  -- exactly one section.
+  UPDATE departments SET
+    morning_start  = '06:00',
+    morning_end    = '09:00',
+    afternoon_start = '09:00',
+    afternoon_end  = '18:00',
+    night_start    = '18:00',
+    night_end      = '06:00'
+  WHERE department_id = v_dept;
+
   RAISE NOTICE 'Cairns Aeromedical aircraft locations set up for %', v_dept;
 END $$;
