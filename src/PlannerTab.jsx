@@ -88,7 +88,7 @@ const MAX_WEEKS = 4;
 // Rank-based places (e.g. RFDS Pilot / Flight Nurse / Medical Officer): the
 // place's own role string becomes the offer role, displayed as-is.
 const OFFER_LABEL = { consultant: 'senior', registrar: 'any grade' };
-const offerLabel = (role) => offerLabel(role) ?? role;
+const offerLabel = (role) => OFFER_LABEL[role] ?? role;
 // The offer role for a job_place: rank-specific roles use place.role directly;
 // grade-based places map to consultant/registrar.
 const placeOfferRole = (place) =>
