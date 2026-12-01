@@ -31,7 +31,7 @@ const addDays = (dateStr, n) => {
 // staffRanks: the department's rank rules, to put seniors (a rank that
 // needs no supervision) above the dotted line in each cell and juniors
 // below.
-export default function DepartmentWeekGrid({ departmentId, weekStartStr, dutyTypes = [], myStaffId, staffRanks = [] }) {
+export default function DepartmentWeekGrid({ departmentId, weekStartStr, dutyTypes = [], myStaffId, staffRanks = [], showOnCall = true }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
 
@@ -108,7 +108,7 @@ export default function DepartmentWeekGrid({ departmentId, weekStartStr, dutyTyp
             </tr>
             );
           })}
-          {data.duties.length > 0 && (
+          {showOnCall && data.duties.length > 0 && (
             <tr>
               <td className="sticky left-0 bg-fuchsia-50 px-2 py-1 border border-gray-200 font-semibold">On call</td>
               {days.map(d => (

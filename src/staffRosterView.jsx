@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ChevronLeft, ChevronRight, ChevronDown, X, AlertCircle, Loader, Search, Download, Coffee, Copy, Check, Hand, Settings, Phone, Star, Shuffle, Plus } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ChevronDown, X, AlertCircle, Loader, Search, Download, Coffee, Copy, Check, Hand, Settings, Phone, Star, Shuffle, Plus, List, CalendarDays } from 'lucide-react';
 import TwoFactorSettings from './TwoFactorSettings';
 import ChangePassword from './ChangePassword';
 import NotificationSettings from './NotificationSettings';
@@ -261,6 +261,8 @@ export default function StaffRosterView({ departmentId, staffId }) {
 
   // Export Calendar modal state — one row per upcoming week that has any
   // assignment in it, each independently checkable.
+  const [weekView, setWeekView] = useState(() => { try { return localStorage.getItem('rstar-week-view') || 'list'; } catch { return 'list'; } });
+  const setAndSaveWeekView = (v) => { try { localStorage.setItem('rstar-week-view', v); } catch {} setWeekView(v); };
   const [showExportModal, setShowExportModal] = useState(false);
   const [loadingExportWeeks, setLoadingExportWeeks] = useState(false);
   const [exportWeeks, setExportWeeks] = useState([]); // [{ weekStart: Date, label, selected }]
@@ -1762,7 +1764,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                   <button onClick={() => setCurrentDate(new Date(currentDate.getTime() + 7 * 24 * 60 * 60 * 1000))} className="p-2 hover:bg-gray-100 rounded-lg" aria-label="Next week"><ChevronRight size={22} /></button>
                 </div>
               </div>
-              <DepartmentWeekGrid departmentId={departmentId} weekStartStr={toLocalDateStr(weekStart)} dutyTypes={dutyTypes} myStaffId={staffId} staffRanks={staffRanks} />
+              <DepartmentWeekGrid departmentId={departmentId} weekStartStr={toLocalDateStr(weekStart)} dutyTypes={dutyTypes} myStaffId={staffId} staffRanks={staffRanks} showOnCall={department?.roster_import_format !== 'rfds'} />
             </div>
           </div>
         );
@@ -1890,19 +1892,13 @@ export default function StaffRosterView({ departmentId, staffId }) {
                   className="mt-1 px-2 py-0.5 border border-gray-200 rounded text-xs text-gray-600"
                 />
               </div>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => setCurrentDate(new Date(currentDate.getTime() - 7 * 24 * 60 * 60 * 1000))}
-                  className="p-2 hover:bg-gray-100 rounded-lg transition"
-                >
-                  <ChevronLeft size={24} />
-                </button>
-                <button
-                  onClick={() => setCurrentDate(new Date(currentDate.getTime() + 7 * 24 * 60 * 60 * 1000))}
-                  className="p-2 hover:bg-gray-100 rounded-lg transition"
-                >
-                  <ChevronRight size={24} />
-                </button>
+              <div className="flex items-center gap-2">
+                <div className="flex rounded-lg border border-gray-200 overflow-hidden">
+                  <button onClick={() => setAndSaveWeekView('list')} aria-pressed={weekView === 'list'} title="List view" className={`p-1.5 ${weekView === 'list' ? 'bg-gray-100 text-gray-900' : 'text-gray-400 hover:text-gray-700'}`}><List size={16} /></button>
+                  <button onClick={() => setAndSaveWeekView('calendar')} aria-pressed={weekView === 'calendar'} title="Calendar view" className={`p-1.5 ${weekView === 'calendar' ? 'bg-gray-100 text-gray-900' : 'text-gray-400 hover:text-gray-700'}`}><CalendarDays size={16} /></button>
+                </div>
+                <button onClick={() => setCurrentDate(new Date(currentDate.getTime() - 7 * 24 * 60 * 60 * 1000))} className="p-2 hover:bg-gray-100 rounded-lg transition"><ChevronLeft size={24} /></button>
+                <button onClick={() => setCurrentDate(new Date(currentDate.getTime() + 7 * 24 * 60 * 60 * 1000))} className="p-2 hover:bg-gray-100 rounded-lg transition"><ChevronRight size={24} /></button>
               </div>
             </div>
 
@@ -1920,17 +1916,58 @@ export default function StaffRosterView({ departmentId, staffId }) {
                 <Loader size={32} className="text-blue-600 animate-spin mx-auto mb-2" />
                 <p className="text-gray-600 text-sm">Loading week's assignments...</p>
               </div>
-            ) : weekAssignments.length === 0 ? (
+            ) : weekView === 'calendar' ? (() => {
+              const byDate = new Map();
+              dedupeAssignmentsByShift(weekAssignments).forEach(a => {
+                if (!byDate.has(a.date)) byDate.set(a.date, []);
+                byDate.get(a.date).push(a);
+              });
+              const calDays = Array.from({ length: 7 }, (_, i) => {
+                const d = new Date(weekStart); d.setDate(d.getDate() + i); return toLocalDateStr(d);
+              });
+              const todayStr = toLocalDateStr(new Date());
+              return (
+                <div className="bg-white rounded-lg shadow-sm overflow-x-auto">
+                  <div className="grid grid-cols-7 min-w-[420px]">
+                    {calDays.map(date => {
+                      const isToday = date === todayStr;
+                      return (
+                        <div key={date} className={`text-center text-xs font-semibold py-2 border-b border-gray-200 ${isToday ? 'bg-blue-50 text-blue-700' : 'bg-gray-50 text-gray-600'}`}>
+                          <div>{new Date(`${date}T00:00:00`).toLocaleDateString('en-AU', { weekday: 'short' })}</div>
+                          <div className={isToday ? 'inline-flex items-center justify-center w-6 h-6 bg-blue-600 text-white rounded-full text-[11px] mt-0.5' : 'mt-0.5'}>
+                            {new Date(`${date}T00:00:00`).getDate()}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {calDays.map(date => {
+                      const assignments = byDate.get(date) || [];
+                      const isToday = date === todayStr;
+                      return (
+                        <div key={date} className={`p-1 min-h-[90px] border-r border-b border-gray-100 space-y-1 ${isToday ? 'bg-blue-50/30' : ''}`}>
+                          {assignments.length === 0 && <p className="text-[10px] text-gray-300 text-center mt-4">—</p>}
+                          {assignments.map(a => {
+                            const cat = jobCategoryFor(a.locations?.name, activityNameFor(a));
+                            const style = jobCardStyle(cat);
+                            return (
+                              <div key={a.assignment_id} className="rounded px-1 py-0.5 border text-[10px] leading-snug" style={style}>
+                                <div className="font-semibold truncate">{a.locations?.name}</div>
+                                {a.shifts?.start_time && <div className="opacity-70">{a.shifts.start_time.slice(0,5)}–{a.shifts.end_time?.slice(0,5)}</div>}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })() : weekAssignments.length === 0 ? (
               <div className="bg-white rounded-lg shadow-sm p-6 text-center">
                 <p className="text-gray-600">No assignments for this week</p>
               </div>
             ) : (
               <div className="space-y-4">
-                {/* One card per date (Date/Day shown once), not one per
-                    assignment row — someone in a Morning and an Afternoon
-                    activity the same day reads as one card with both
-                    listed underneath, an expanded version of the same
-                    one-line-per-day idea as the officer Fortnight view. */}
                 {(() => {
                   const byDate = new Map();
                   dedupeAssignmentsByShift(weekAssignments).forEach((assignment) => {
