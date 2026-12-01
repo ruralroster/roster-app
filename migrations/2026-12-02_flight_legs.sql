@@ -16,15 +16,15 @@ ALTER TABLE flight_legs ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "pilots read own legs"
   ON flight_legs FOR SELECT
-  USING (staff_id IN (SELECT staff_id FROM staff WHERE auth_user_id = auth.uid()));
+  USING (staff_id IN (SELECT staff_id FROM staff WHERE user_id = auth.uid()));
 
 CREATE POLICY "pilots insert own legs"
   ON flight_legs FOR INSERT
-  WITH CHECK (staff_id IN (SELECT staff_id FROM staff WHERE auth_user_id = auth.uid()));
+  WITH CHECK (staff_id IN (SELECT staff_id FROM staff WHERE user_id = auth.uid()));
 
 CREATE POLICY "pilots update own legs"
   ON flight_legs FOR UPDATE
-  USING (staff_id IN (SELECT staff_id FROM staff WHERE auth_user_id = auth.uid()));
+  USING (staff_id IN (SELECT staff_id FROM staff WHERE user_id = auth.uid()));
 
 GRANT SELECT, INSERT, UPDATE ON flight_legs TO authenticated;
 GRANT ALL ON flight_legs TO service_role;

@@ -388,10 +388,10 @@ export default function StaffRosterView({ departmentId, staffId }) {
     const loadDay = async () => {
       setLoadingDay(true);
       try {
-        // For RFDS: night crew run 18:00–06:00, so their assignments are stored
-        // under the previous calendar date. When viewing today before 06:00 we
-        // also fetch yesterday's assignments; the shiftActive filter in the
-        // First On section already handles which ones to show.
+        // For RFDS: night crew run 18:00–06:00, stored under the previous
+        // calendar date. When viewing today before 06:00, also fetch yesterday
+        // so the overnight crew appears. The shiftActive filter below shows
+        // only the window that's currently live.
         const isViewingToday = toLocalDateStr(dayViewDate) === toLocalDateStr(new Date());
         const isOvernightWindow = new Date().getHours() < 6;
         const prevDay = new Date(dayViewDate);
@@ -1409,7 +1409,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                     }
                     const nowMins = new Date().getHours() * 60 + new Date().getMinutes();
                     const shiftActive = (st, et) => {
-                      if (!st || !et) return true;
+                      if (!st || !et) return false; // RFDS flights always have times; unknown = not active
                       const s = parseInt(st) * 60 + parseInt(st.slice(3));
                       const e = parseInt(et) * 60 + parseInt(et.slice(3));
                       return s < e ? nowMins >= s && nowMins < e : nowMins >= s || nowMins < e;
