@@ -1927,30 +1927,26 @@ export default function StaffRosterView({ departmentId, staffId }) {
               });
               const todayStr = toLocalDateStr(new Date());
               return (
-                <div className="bg-white rounded-lg shadow-sm overflow-x-auto">
-                  <div className="grid grid-cols-7 min-w-[420px]">
-                    {calDays.map(date => {
-                      const isToday = date === todayStr;
-                      return (
-                        <div key={date} className={`text-center text-xs font-semibold py-2 border-b border-gray-200 ${isToday ? 'bg-blue-50 text-blue-700' : 'bg-gray-50 text-gray-600'}`}>
-                          <div>{new Date(`${date}T00:00:00`).toLocaleDateString('en-AU', { weekday: 'short' })}</div>
-                          <div className={isToday ? 'inline-flex items-center justify-center w-6 h-6 bg-blue-600 text-white rounded-full text-[11px] mt-0.5' : 'mt-0.5'}>
-                            {new Date(`${date}T00:00:00`).getDate()}
-                          </div>
-                        </div>
-                      );
-                    })}
+                <div className="bg-white rounded-lg shadow-sm p-4">
+                  <div className="grid grid-cols-7 gap-1 text-center">
+                    {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => (
+                      <div key={i} className="text-xs font-semibold text-gray-500 pb-1">{d}</div>
+                    ))}
                     {calDays.map(date => {
                       const assignments = byDate.get(date) || [];
                       const isToday = date === todayStr;
+                      const dayNum = new Date(`${date}T00:00:00`).getDate();
                       return (
-                        <div key={date} className={`p-1 min-h-[90px] border-r border-b border-gray-100 space-y-1 ${isToday ? 'bg-blue-50/30' : ''}`}>
-                          {assignments.length === 0 && <p className="text-[10px] text-gray-300 text-center mt-4">—</p>}
+                        <div key={date} className="flex flex-col items-center gap-0.5 pb-1">
+                          <div className={`w-7 h-7 flex items-center justify-center rounded-full text-xs font-semibold mb-0.5
+                            ${isToday ? 'bg-blue-600 text-white' : assignments.length ? 'text-gray-900' : 'text-gray-400'}`}>
+                            {dayNum}
+                          </div>
                           {assignments.map(a => {
                             const cat = jobCategoryFor(a.locations?.name, activityNameFor(a));
                             const style = jobCardStyle(cat);
                             return (
-                              <div key={a.assignment_id} className="rounded px-1 py-0.5 border text-[10px] leading-snug" style={style}>
+                              <div key={a.assignment_id} className="w-full text-[9px] leading-tight px-1 py-0.5 rounded border" style={style}>
                                 <div className="font-semibold truncate">{a.locations?.name}</div>
                                 {a.shifts?.start_time && <div className="opacity-70">{a.shifts.start_time.slice(0,5)}–{a.shifts.end_time?.slice(0,5)}</div>}
                               </div>

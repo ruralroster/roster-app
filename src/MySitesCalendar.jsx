@@ -129,33 +129,30 @@ export default function MySitesCalendar({ sites, staffName, staffId }) {
       {loading ? (
         <div className="flex justify-center py-8"><Loader className="animate-spin text-gray-400" /></div>
       ) : view === 'calendar' ? (
-        <div className="overflow-x-auto">
-          <div className="grid min-w-[560px]" style={{ gridTemplateColumns: `repeat(${span}, minmax(0, 1fr))` }}>
-            {days.map(date => {
-              const isToday = date === toLocalDateStr(new Date());
-              return (
-                <div key={date} className={`text-center text-xs font-semibold py-1.5 border-b border-gray-200 ${isToday ? 'bg-blue-50 text-blue-700' : 'bg-gray-50 text-gray-600'}`}>
-                  {new Date(`${date}T00:00:00`).toLocaleDateString('en-AU', { weekday: 'short' })}
-                  <span className={`ml-1 ${isToday ? 'inline-flex items-center justify-center w-5 h-5 bg-blue-600 text-white rounded-full text-[10px]' : ''}`}>
-                    {new Date(`${date}T00:00:00`).getDate()}
-                  </span>
-                </div>
-              );
-            })}
+        <div className="bg-white rounded-lg shadow-sm p-4">
+          <div className="grid grid-cols-7 gap-1 text-center">
+            {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => (
+              <div key={i} className="text-xs font-semibold text-gray-500 pb-1">{d}</div>
+            ))}
             {days.map(date => {
               const items = shownRows(rows).filter(r => r.date === date);
               const isToday = date === toLocalDateStr(new Date());
+              const dayNum = new Date(`${date}T00:00:00`).getDate();
+              const shifts = items.filter(r => r.kind === 'shift');
+              const hasLeave = items.some(r => r.kind === 'leave');
               return (
-                <div key={date} className={`p-1 min-h-[80px] border-r border-b border-gray-100 space-y-1 ${isToday ? 'bg-blue-50/40' : ''}`}>
-                  {items.length === 0 && <p className="text-[10px] text-gray-300 text-center mt-3">—</p>}
-                  {items.map(r => (
-                    <div key={`${r.kind}-${r.ref_id}`} className="text-[10px] leading-tight px-1 py-0.5 rounded border" style={pillStyle(r.department_name)}>
-                      {r.kind === 'shift' && <span className="font-semibold block truncate">{r.location_name || r.department_name}</span>}
-                      {r.kind === 'leave' && <span className="font-semibold block truncate">Leave {r.leave_code}</span>}
-                      {r.kind === 'duty' && <span className="font-semibold block truncate">{r.duty_label}</span>}
-                      {r.kind === 'shift' && r.start_time && <span className="text-[9px] opacity-75">{hhmm(r.start_time)}–{hhmm(r.end_time)}</span>}
+                <div key={date} className="flex flex-col items-center gap-0.5 pb-1">
+                  <div className={`w-7 h-7 flex items-center justify-center rounded-full text-xs font-semibold mb-0.5
+                    ${isToday ? 'bg-blue-600 text-white' : shifts.length || hasLeave ? 'text-gray-900' : 'text-gray-400'}`}>
+                    {dayNum}
+                  </div>
+                  {shifts.map(r => (
+                    <div key={r.ref_id} className="w-full text-[9px] leading-tight px-1 py-0.5 rounded border" style={pillStyle(r.department_name)}>
+                      <div className="font-semibold truncate">{r.location_name || r.department_name}</div>
+                      {r.start_time && <div className="opacity-75">{hhmm(r.start_time)}–{hhmm(r.end_time)}</div>}
                     </div>
                   ))}
+                  {hasLeave && <div className="w-full text-[9px] text-center px-1 py-0.5 rounded bg-orange-100 text-orange-700 font-semibold">Leave</div>}
                 </div>
               );
             })}
