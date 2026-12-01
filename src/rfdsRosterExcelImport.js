@@ -183,11 +183,14 @@ function rfdsSegment(code, section) {
   const role = ROLE[section];
   if (!role) return null;
 
-  if (code === 'D1')           return { location: 'Day 1 Aircraft', activity: role, start: '06:00', end: '18:00' };
-  if (code === 'D2')           return { location: 'Day 2 Aircraft', activity: role, start: '09:00', end: '21:00' };
-  if (code === 'N')            return { location: 'Night Aircraft',  activity: role, start: '18:00', end: '06:00' };
-  if (code === 'DMD' || code === 'DTD') return { location: 'Day 1 Aircraft', activity: role, start: '05:00', end: '17:00' };
-  if (code === 'DMN' || code === 'DTN') return { location: 'Night Aircraft',  activity: role, start: '17:00', end: '05:00' };
+  // All crew for the same aircraft share one card (job: location name).
+  // The staff member's rank (Pilot / Flight Nurse / Medical Officer) shows
+  // their role in the day view without needing separate per-role job cards.
+  if (code === 'D1')           return { location: 'Day 1 Aircraft', activity: 'Aeromedical Crew', job: 'Day 1 Aircraft', start: '06:00', end: '18:00' };
+  if (code === 'D2')           return { location: 'Day 2 Aircraft', activity: 'Aeromedical Crew', job: 'Day 2 Aircraft', start: '09:00', end: '21:00' };
+  if (code === 'N')            return { location: 'Night Aircraft',  activity: 'Aeromedical Crew', job: 'Night Aircraft',  start: '18:00', end: '06:00' };
+  if (code === 'DMD' || code === 'DTD') return { location: 'Day 1 Aircraft', activity: 'Aeromedical Crew', job: 'Day 1 Aircraft', start: '05:00', end: '17:00' };
+  if (code === 'DMN' || code === 'DTN') return { location: 'Night Aircraft',  activity: 'Aeromedical Crew', job: 'Night Aircraft',  start: '17:00', end: '05:00' };
   if (code === 'SBYD')         return { location: 'Admin',          activity: 'Admin', start: '06:00', end: '18:00' };
   if (code === 'SBYN')         return { location: 'Admin',          activity: 'Admin', start: '18:00', end: '06:00' };
 

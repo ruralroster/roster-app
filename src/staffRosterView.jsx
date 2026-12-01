@@ -1534,7 +1534,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                             >
                               <div>
                                 <p className="text-sm font-bold text-gray-900">{assignment.locations?.name}</p>
-                                {department?.roster_import_format !== 'rfds' && <p className="text-xs text-gray-600 capitalize">{assignment.role}</p>}
+                                <p className="text-xs text-gray-600 capitalize">{department?.roster_import_format === 'rfds' ? assignment.staff?.rank : assignment.role}</p>
                               </div>
                               <div className="flex items-center gap-2 flex-shrink-0">
                                 <div className="flex gap-1">
@@ -1686,7 +1686,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                                             {assignment.visitor ? 'Visitor' : assignment.shifts?.name} ({assignment.shifts?.start_time?.slice(0, 5)} - {assignment.shifts?.end_time?.slice(0, 5)})
                                           </p>
                                         </div>
-                                        {department?.roster_import_format !== 'rfds' && <p className="text-xs font-medium text-gray-600">{assignment.visitor ? visitorLabel(assignment) : RANK_LABEL[assignment.staff?.rank] || assignment.role}</p>}
+                                        <p className="text-xs font-medium text-gray-600">{assignment.visitor ? visitorLabel(assignment) : department?.roster_import_format === 'rfds' ? assignment.staff?.rank : RANK_LABEL[assignment.staff?.rank] || assignment.role}</p>
                                       </div>
                                     );
                                   })}
@@ -1927,7 +1927,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                           >
                             <div className="flex items-start justify-between gap-2">
                               <h3 className="text-base font-bold text-gray-900">{assignment.locations?.name}</h3>
-                              {department?.roster_import_format !== 'rfds' && <p className="text-xs font-medium text-gray-600 capitalize flex-shrink-0">{assignment.role}</p>}
+                              <p className="text-xs font-medium text-gray-600 capitalize flex-shrink-0">{department?.roster_import_format === 'rfds' ? assignment.staff?.rank : assignment.role}</p>
                             </div>
                             <p className="text-sm text-gray-600">
                               {assignment.shifts?.name} ({assignment.shifts?.start_time?.slice(0, 5)} - {assignment.shifts?.end_time?.slice(0, 5)})
