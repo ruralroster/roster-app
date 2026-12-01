@@ -34,6 +34,8 @@ export const JOB_COLOURS = {
   maternity: { label: 'Maternity', card: '#FFEFEF', border: '#E04848', box: '#FFA6A6' },
   admin: { label: 'Admin', card: '#FFFBE0', border: '#D4A800', box: '#FFE873' },
   aeromedical: { label: 'Aeromedical', card: '#EEF2FF', border: '#4F46E5', box: '#A5B4FC' },
+  day2aircraft: { label: 'Day 2 Aircraft', card: '#F5F3FF', border: '#7C3AED', box: '#C4B5FD' },
+  telehealth: { label: 'Telehealth', card: '#ECFDF5', border: '#059669', box: '#6EE7B7' },
 };
 
 // Order job types are grouped in (the Planner's job palette and day
@@ -55,7 +57,9 @@ function categoryForText(text) {
   if (/theatre|theater|\bot\b|endo|dental|surg|anaes|lscs|procedur/i.test(text)) return 'theatre';
   if (/maternity|obstet|\bobs\b|birth|labour/i.test(text)) return 'maternity';
   if (/\bward/i.test(text)) return 'ward';
-  if (/\baircraft\b|\btelehealth\b|\bnursing\b|\bpilots?\b|\bmedical officer/i.test(text)) return 'aeromedical';
+  if (/\bday.?2\b.*\baircraft\b|\bday2\b/i.test(text)) return 'day2aircraft';
+  if (/\btelehealth\b/i.test(text)) return 'telehealth';
+  if (/\baircraft\b|\bnursing\b|\bpilots?\b|\bmedical officer/i.test(text)) return 'aeromedical';
   return null;
 }
 
