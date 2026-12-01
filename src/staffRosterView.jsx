@@ -1382,43 +1382,71 @@ export default function StaffRosterView({ departmentId, staffId }) {
               </div>
             ) : (
               <>
-                {/* On-Call */}
+                {/* On-Call / First On */}
                 <div className="bg-white rounded-lg shadow-xl p-6 mb-6">
                   <h2 className="font-bold mb-3" style={{ fontFamily: "'Comic Neue', cursive", color: '#f97316', fontSize: '1.75rem' }}>{department?.roster_import_format === 'rfds' ? 'First On' : 'On-Call'}</h2>
-                  {todayOnCall.length === 0 ? (
-                    <p className="text-sm text-gray-500">{department?.roster_import_format === 'rfds' ? 'No First On roster set for this date.' : 'No on-call roster set for this date.'}</p>
-                  ) : (
-                    <div className="grid grid-cols-2 gap-3">
-                      {(department?.roster_import_format === 'rfds' ? (() => {
-                        // For RFDS, show only the duty types whose time window covers now.
-                        // Day duties: 06:00–18:00; Night duties: 18:00–06:00.
-                        const nowMins = new Date().getHours() * 60 + new Date().getMinutes();
-                        const inWindow = (st, et) => {
-                          if (!st || !et) return true;
-                          const s = (parseInt(st) * 60 + parseInt(st.slice(3)) - 30 + 1440) % 1440;
-                          const e = parseInt(et) * 60 + parseInt(et.slice(3));
-                          return s < e ? nowMins >= s && nowMins < e : nowMins >= s || nowMins < e;
-                        };
-                        return dutyTypes.filter(dt => inWindow(dt.start_time, dt.end_time));
-                      })() : dutyTypes).map(dutyType => {
-                        const duty = todayOnCall.find(d => d.duty_type === dutyType.key);
-                        const isYou = duty?.staff_id === staffId;
-                        return (
-                          <div key={dutyType.duty_type_id} className={`p-3 rounded-lg border ${isYou ? 'bg-blue-50 border-blue-300' : 'border-gray-200'}`}>
-                            <p className="text-xs font-semibold text-gray-600 uppercase mb-1">{dutyType.label}</p>
-                            <p className="text-sm font-medium text-gray-900 flex items-center gap-2">
-                              {duty?.staff?.name ? (
-                                <button onClick={() => handleViewStaffDetail(duty.staff_id)} className="text-left hover:underline hover:text-blue-700">
-                                  {duty.staff.name}
-                                </button>
-                              ) : 'Unassigned'}
-                              {duty?.derived && <span className="text-xs font-normal text-gray-500">(on the ED late)</span>}
-                              {isYou && <span className="px-2 py-0.5 bg-blue-600 text-white text-xs font-semibold rounded-full">You</span>}
-                            </p>
+                  {department?.roster_import_format === 'rfds' ? (() => {
+                    // For RFDS, show aircraft/telehealth crew from the allocations data.
+                    const FLIGHT_LOCS = ['Day 1 Aircraft', 'Night Aircraft', 'Day 2 Aircraft', 'Telehealth Day', 'Telehealth Night'];
+                    const byLoc = {};
+                    for (const a of todayAllAssignments) {
+                      const loc = a.locations?.name;
+                      if (!FLIGHT_LOCS.includes(loc)) continue;
+                      (byLoc[loc] = byLoc[loc] || []).push(a);
+                    }
+                    const activeLocs = FLIGHT_LOCS.filter(l => byLoc[l]?.length);
+                    if (!activeLocs.length) return <p className="text-sm text-gray-500">No flights rostered for this date.</p>;
+                    return (
+                      <div className="space-y-4">
+                        {activeLocs.map(locName => (
+                          <div key={locName}>
+                            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">{locName}</p>
+                            <div className="grid grid-cols-2 gap-2">
+                              {byLoc[locName].map(a => {
+                                const role = activityNameFor(a);
+                                const isYou = a.staff_id === staffId;
+                                return (
+                                  <div key={a.assignment_id} className={`p-3 rounded-lg border ${isYou ? 'bg-blue-50 border-blue-300' : 'border-gray-200'}`}>
+                                    {role && <p className="text-xs font-semibold text-gray-500 uppercase mb-1">{role}</p>}
+                                    <p className="text-sm font-medium text-gray-900 flex items-center gap-2 flex-wrap">
+                                      <button onClick={() => handleViewStaffDetail(a.staff_id)} className="text-left hover:underline hover:text-blue-700">
+                                        {a.staff?.name}
+                                      </button>
+                                      {isYou && <span className="px-2 py-0.5 bg-blue-600 text-white text-xs font-semibold rounded-full">You</span>}
+                                    </p>
+                                  </div>
+                                );
+                              })}
+                            </div>
                           </div>
-                        );
-                      })}
-                    </div>
+                        ))}
+                      </div>
+                    );
+                  })() : (
+                    todayOnCall.length === 0 ? (
+                      <p className="text-sm text-gray-500">No on-call roster set for this date.</p>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-3">
+                        {dutyTypes.map(dutyType => {
+                          const duty = todayOnCall.find(d => d.duty_type === dutyType.key);
+                          const isYou = duty?.staff_id === staffId;
+                          return (
+                            <div key={dutyType.duty_type_id} className={`p-3 rounded-lg border ${isYou ? 'bg-blue-50 border-blue-300' : 'border-gray-200'}`}>
+                              <p className="text-xs font-semibold text-gray-600 uppercase mb-1">{dutyType.label}</p>
+                              <p className="text-sm font-medium text-gray-900 flex items-center gap-2">
+                                {duty?.staff?.name ? (
+                                  <button onClick={() => handleViewStaffDetail(duty.staff_id)} className="text-left hover:underline hover:text-blue-700">
+                                    {duty.staff.name}
+                                  </button>
+                                ) : 'Unassigned'}
+                                {duty?.derived && <span className="text-xs font-normal text-gray-500">(on the ED late)</span>}
+                                {isYou && <span className="px-2 py-0.5 bg-blue-600 text-white text-xs font-semibold rounded-full">You</span>}
+                              </p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )
                   )}
                 </div>
 

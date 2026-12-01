@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import { AlertCircle, Loader, Upload, X } from 'lucide-react';
-import { importRosterWeek, createStaff, updateStaffFTE, updateStaffPayrollNumber, updateDepartmentRosterImportFormat, getRosterImportMappings, saveRosterImportMapping, deleteRosterImportMapping, upsertRfdsdutyAssignments } from './supabaseClient';
+import { importRosterWeek, createStaff, updateStaffFTE, updateStaffPayrollNumber, updateDepartmentRosterImportFormat, getRosterImportMappings, saveRosterImportMapping, deleteRosterImportMapping } from './supabaseClient';
 import { getWeekDateRanges, parseRosterWeek, applyCodeMappings, applyPrimaryAllocation, resolveShiftCode, resolveRmoShiftCode, resolveInternShiftCode, getClassicStaffRoster, matchStaffName, suggestStaffMatches, cleanStaffLabel, staffLabelKey } from './rosterExcelImport';
 import { getEdSheetNames, getEdWeekDateRanges, parseEdWeek, getEdStaffRoster, resolveEdShiftCode } from './edRosterExcelImport';
 import { getShiftListDateRanges, parseShiftListRange, getShiftListStaffRoster } from './shiftListRosterExcelImport';
@@ -10,7 +10,7 @@ import { getAdminSheets, getAdminWeekRanges, parseAdminRange, getAdminStaffRoste
 import { getMareebaSheets, getMareebaWeekRanges, parseMareebaRange, getMareebaStaffRoster } from './mareebaRosterExcelImport';
 import { getGastroSheets, getGastroWeekRanges, parseGastroRange, getGastroStaffRoster } from './gastroRosterExcelImport';
 import { getTullySheets, getTullyWeekRanges, parseTullyRange, applyTullyMappings, getTullyStaffRoster, tullyStaffTabs } from './tullyRosterExcelImport';
-import { parseRfdsRoster, getRfdsAllPeople, rfdsDutyKey } from './rfdsRosterExcelImport';
+import { parseRfdsRoster, getRfdsAllPeople } from './rfdsRosterExcelImport';
 
 // The classic format has a separate code table per section (consultant /
 // RMO / intern) — the known half of a split code could be from any of
@@ -144,7 +144,6 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
     const offset = diff % 14; t.setDate(t.getDate() - offset + 13);
     return t.toISOString().slice(0, 10);
   });
-  const [dutyAssignmentResult, setDutyAssignmentResult] = useState(null);
   const [results, setResults] = useState(null); // dry-run or real results, from importRosterWeek
   // What importRosterWeek found (dry run) or removed (real run) already on
   // file for the exact dates being imported, before writing the new ones —
@@ -252,14 +251,12 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
     setMissingStaff(null);
     setResults(null);
     setDeletionSummary(null);
-    setDutyAssignmentResult(null);
   };
 
   const handleFormatChange = (nextFormat) => {
     setFormat(nextFormat);
     setResults(null);
     setDeletionSummary(null);
-    setDutyAssignmentResult(null);
     setMissingStaff(null);
     if (workbook && nextFormat === 'ed') {
       const names = getEdSheetNames(workbook);
@@ -656,45 +653,6 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
       );
       if (importError) throw importError;
 
-      // RFDS: after a real write, create duty assignments for D1/N crew.
-      if (format === 'rfds' && !dryRun) {
-        const allStaff = [...staffList, ...extraStaff];
-        const dutyRows = [];
-        const noAccountNames = new Set();
-        const noShiftNames = new Set();
-        for (const person of people) {
-          const staff = allStaff.find(s => s.name.trim().toLowerCase() === person.rawLabel.trim().toLowerCase());
-          if (!staff) {
-            // Check if this person has any duty-eligible shift — if so, flag as missing account
-            const hasDutyShift = person.days.some(d => d.rawShift && rfdsDutyKey(person.section, d.rawShift));
-            if (hasDutyShift) noAccountNames.add(`${person.rawLabel} (${person.section})`);
-            continue;
-          }
-          for (const day of person.days) {
-            if (!day.rawShift || !day.resolvedShift?.segments) continue;
-            const key = rfdsDutyKey(person.section, day.rawShift);
-            if (!key) continue;
-            // DD/MM/YYYY → YYYY-MM-DD
-            const [dd, mm, yyyy] = day.date.split('/');
-            const iso = `${yyyy}-${mm}-${dd}`;
-            dutyRows.push({ department_id: departmentId, date: iso, duty_type: key, staff_id: staff.staff_id });
-          }
-        }
-        // Deduplicate by (date, duty_type) — two MOs on D1 on the same day
-        // both map to day_mo; Supabase rejects two rows with the same conflict
-        // key in one batch. Keep the last match (arbitrary but consistent).
-        const dutyMap = new Map();
-        for (const row of dutyRows) dutyMap.set(`${row.date}|${row.duty_type}`, row);
-        const dedupedDutyRows = [...dutyMap.values()];
-        const missingAccounts = [...noAccountNames];
-        if (dedupedDutyRows.length) {
-          const { error: dutyError } = await upsertRfdsdutyAssignments(dedupedDutyRows);
-          setDutyAssignmentResult({ count: dedupedDutyRows.length, error: dutyError ? dutyError.message || String(dutyError) : null, missingAccounts });
-        } else {
-          setDutyAssignmentResult({ count: 0, error: null, missingAccounts });
-        }
-      }
-
       setResults(data);
       setDeletionSummary(nextDeletionSummary);
       setWasDryRun(dryRun);
@@ -926,11 +884,11 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="block text-xs text-gray-500 mb-1">From</label>
-              <input type="date" value={rfdsFromDate} onChange={e => { setRfdsFromDate(e.target.value); setResults(null); setDutyAssignmentResult(null); }} className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm" />
+              <input type="date" value={rfdsFromDate} onChange={e => { setRfdsFromDate(e.target.value); setResults(null); }} className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm" />
             </div>
             <div>
               <label className="block text-xs text-gray-500 mb-1">To</label>
-              <input type="date" value={rfdsToDate} onChange={e => { setRfdsToDate(e.target.value); setResults(null); setDutyAssignmentResult(null); }} className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm" />
+              <input type="date" value={rfdsToDate} onChange={e => { setRfdsToDate(e.target.value); setResults(null); }} className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm" />
             </div>
           </div>
           <p className="text-xs text-gray-500 mt-1">Leave both blank to import the whole spreadsheet.</p>
@@ -1138,23 +1096,6 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
               </>
             )}
           </p>
-        </div>
-      )}
-
-      {dutyAssignmentResult && !wasDryRun && (
-        <div className={`mb-3 p-3 rounded-lg text-sm ${dutyAssignmentResult.error ? 'bg-red-50 border border-red-200 text-red-800' : 'bg-green-50 border border-green-200 text-green-800'}`}>
-          <p className="font-medium">
-            {dutyAssignmentResult.error
-              ? `First On assignments failed: ${dutyAssignmentResult.error}`
-              : dutyAssignmentResult.count === 0
-                ? 'No First On assignments to create (no D1/N duty codes in range).'
-                : `${dutyAssignmentResult.count} First On assignment${dutyAssignmentResult.count === 1 ? '' : 's'} written.`}
-          </p>
-          {dutyAssignmentResult.missingAccounts?.length > 0 && (
-            <p className="mt-1 text-xs opacity-80">
-              No account (skipped): {dutyAssignmentResult.missingAccounts.join(', ')}
-            </p>
-          )}
         </div>
       )}
 

@@ -55,7 +55,7 @@ function categoryForText(text) {
   if (/theatre|theater|\bot\b|endo|dental|surg|anaes|lscs|procedur/i.test(text)) return 'theatre';
   if (/maternity|obstet|\bobs\b|birth|labour/i.test(text)) return 'maternity';
   if (/\bward/i.test(text)) return 'ward';
-  if (/\bnursing\b|\bpilots?\b|\bmedical officer|\btelehealth\b/i.test(text)) return 'aeromedical';
+  if (/\baircraft\b|\btelehealth\b|\bnursing\b|\bpilots?\b|\bmedical officer/i.test(text)) return 'aeromedical';
   return null;
 }
 

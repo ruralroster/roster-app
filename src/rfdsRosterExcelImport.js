@@ -162,17 +162,49 @@ function parseHeaderDate(val) {
   return `${m[1].padStart(2,'0')}/${m[2].padStart(2,'0')}/${m[3]}`;
 }
 
+// ── Code + section → aircraft/telehealth segment ─────────────────────────
+// Maps a duty code (e.g. 'D1') and spreadsheet section ('Pilots', 'Nursing',
+// 'Medical Officers') to the aircraft or telehealth location where the person
+// actually works, plus their activity type (role). Returns null for codes
+// handled by LEAVE_CODES / AWAY_CODES / PHC_SHIFT_CODES.
+function rfdsSegment(code, section) {
+  const ROLE = {
+    'Pilots':           'Pilot',
+    'Nursing':          'Flight Nurse',
+    'Medical Officers': 'Medical Officer',
+    'Telehealth':       'Telehealth MO',
+  };
+
+  // Telehealth codes — map to Telehealth location regardless of section,
+  // because telehealth MOs appear in the Medical Officers section in the sheet.
+  if (code === 'THD' || code === 'THD2') return { location: 'Telehealth Day',   activity: 'Telehealth MO', start: '06:00', end: '18:00' };
+  if (code === 'THN')                    return { location: 'Telehealth Night',  activity: 'Telehealth MO', start: '18:00', end: '06:00' };
+
+  const role = ROLE[section];
+  if (!role) return null;
+
+  if (code === 'D1')           return { location: 'Day 1 Aircraft', activity: role, start: '06:00', end: '18:00' };
+  if (code === 'D2')           return { location: 'Day 2 Aircraft', activity: role, start: '09:00', end: '21:00' };
+  if (code === 'N')            return { location: 'Night Aircraft',  activity: role, start: '18:00', end: '06:00' };
+  if (code === 'DMD' || code === 'DTD') return { location: 'Day 1 Aircraft', activity: role, start: '05:00', end: '17:00' };
+  if (code === 'DMN' || code === 'DTN') return { location: 'Night Aircraft',  activity: role, start: '17:00', end: '05:00' };
+  if (code === 'SBYD')         return { location: 'Admin',          activity: 'Admin', start: '06:00', end: '18:00' };
+  if (code === 'SBYN')         return { location: 'Admin',          activity: 'Admin', start: '18:00', end: '06:00' };
+
+  return null;
+}
+
 // ── Code → resolvedShift ──────────────────────────────────────────────────
-function resolveCode(code, location) {
+function resolveCode(code, section) {
   const c = (code || '').trim().replace(/^\*/, '').trim();
   if (!c || c === '-') return null;
-  if (AWAY_CODES.has(c)) return null; // away — no shift here
-  if (SHIFT_MAP[c]) {
-    const s = SHIFT_MAP[c];
-    return { segments: [{ location, start: s.start, end: s.end, shiftName: s.shift }] };
-  }
+  if (AWAY_CODES.has(c)) return null;
+
+  const seg = rfdsSegment(c, section);
+  if (seg) return { segments: [seg] };
+
+  if (PHC_SHIFT_CODES.has(c)) return { leaveCode: c };
   if (LEAVE_CODES.has(c)) return { leaveCode: c };
-  // Unknown — return as unmapped so the Import tab can Map… it
   return { unmapped: c };
 }
 
