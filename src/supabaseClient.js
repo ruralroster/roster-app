@@ -6235,11 +6235,12 @@ export async function importRosterWeek(departmentId, people, refLists, { dryRun 
         const leaveType = leaveTypes.find(lt => lt.code === resolved.leaveCode);
         if (dryRun) {
           results.push({ ...entry, ok: true, action: 'mark unavailable', leaveCode: resolved.leaveCode, leaveTypeId: leaveType?.leave_type_id ?? null });
-          continue;
+          if (!resolved.segments?.length) continue;
+        } else {
+          const { error } = await bulkSetStaffAvailability(departmentId, staff.staff_id, [date], false, leaveType?.leave_type_id ?? null);
+          results.push({ ...entry, ok: !error, action: 'mark unavailable', leaveCode: resolved.leaveCode, error: error?.message });
+          if (!resolved.segments?.length) continue;
         }
-        const { error } = await bulkSetStaffAvailability(departmentId, staff.staff_id, [date], false, leaveType?.leave_type_id ?? null);
-        results.push({ ...entry, ok: !error, action: 'mark unavailable', leaveCode: resolved.leaveCode, error: error?.message });
-        continue;
       }
 
       for (const segment of resolved.segments || []) {

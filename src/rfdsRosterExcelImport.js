@@ -267,10 +267,17 @@ export function parseRfdsRoster(buffer, baseName) {
           if (!date) return;
           const existing = prevEntry.days.find(d => d.date === date);
           if (!existing) return;
-          // If the main day has no shift yet, use this code
+          const overflow = resolveCode(c, currentLocation || 'Medical Officers');
+          if (!overflow) return;
           if (!existing.resolvedShift) {
+            // No primary code — use this code as the shift
             existing.rawShift = c;
-            existing.resolvedShift = resolveCode(c, currentLocation || 'Medical Officers');
+            existing.resolvedShift = overflow;
+          } else if (overflow.segments) {
+            // Primary is leave (e.g. ADH) but overflow is a shift (e.g. THN) —
+            // merge the segments in so both are recorded (leave day + night shift).
+            if (!existing.resolvedShift.segments) existing.resolvedShift.segments = [];
+            existing.resolvedShift.segments.push(...overflow.segments);
           }
         });
       }
