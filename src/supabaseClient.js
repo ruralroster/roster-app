@@ -3466,6 +3466,7 @@ export async function getAvailableShiftsForStaff(staffId, departmentId) {
           restrictions: staffRes.data?.activity_restrictions || [],
           requiredSkills: ta.activity_types?.required_advanced_skills || [],
           skills: staffRes.data?.advanced_skills || [],
+          staffRank: staffRes.data?.rank || null,
         });
       })
       .map(offer => {

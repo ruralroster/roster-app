@@ -62,9 +62,11 @@ export function offerGradeForRank(rankRow) {
 //   requiredSkills - the activity's required_advanced_skills (any one)
 //   skills         - the staff member's advanced_skills
 // A consultant offer needs someone who can cover senior shifts; a
-// registrar offer is open to every configured rank. Specialty limits
-// (obstetricians off anaesthetic shifts and so on) come from
-// requiredSkills — ED has none, so anyone can take it.
+// registrar offer is open to every configured rank. Rank-based offers
+// (offerRole is a staff rank such as 'Pilot', not 'consultant'/'registrar')
+// require an exact rank match — staffRank must equal offerRole.
+// Specialty limits come from requiredSkills — ED has none, so anyone can
+// take it.
 export function isEligibleForOffer({
   offerRole,
   rankRow,
@@ -75,10 +77,18 @@ export function isEligibleForOffer({
   restrictions = [],
   requiredSkills = [],
   skills = [],
+  staffRank = null,
 }) {
   if (!rankRow) return false;
-  if (offerRole === 'consultant' && !canCoverSenior(rankRow)) return false;
-  if (!gradeCanCover(offerGradeForRank(rankRow), requiredGrade)) return false;
+  const isGradedOffer = offerRole === 'consultant' || offerRole === 'registrar';
+  if (isGradedOffer) {
+    if (offerRole === 'consultant' && !canCoverSenior(rankRow)) return false;
+    if (!gradeCanCover(offerGradeForRank(rankRow), requiredGrade)) return false;
+  } else {
+    // Rank-based offer (e.g. RFDS Pilot / Flight Nurse / Medical Officer):
+    // staff rank must match the offer's role exactly.
+    if (staffRank !== offerRole) return false;
+  }
   if (roleFilled) return false;
   if (!isAvailable) return false;
   if (activityName && restrictions.includes(activityName)) return false;

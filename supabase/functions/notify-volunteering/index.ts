@@ -283,7 +283,8 @@ Deno.serve(async (req) => {
         activityName: card.activity_types?.name || null,
         restrictions: s.activity_restrictions || [],
         requiredSkills: card.activity_types?.required_advanced_skills || [],
-        skills: s.advanced_skills || []
+        skills: s.advanced_skills || [],
+        staffRank: s.rank || null,
       }));
       const { date, where, shift, level } = describeCard(card, role);
       const result = await send(admin, recipients, {

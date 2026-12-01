@@ -124,7 +124,8 @@ Deno.serve(async (req) => {
           activityName: card.activity_types?.name || null,
           restrictions: s.activity_restrictions || [],
           requiredSkills: card.activity_types?.required_advanced_skills || [],
-          skills: s.advanced_skills || []
+          skills: s.advanced_skills || [],
+          staffRank: s.rank || null,
         });
         if (!eligible) continue;
         if (!lists.has(s.staff_id)) lists.set(s.staff_id, { staff: s, lines: [] });

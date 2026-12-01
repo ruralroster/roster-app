@@ -84,9 +84,16 @@ import { suggestFill, patternProblem, shiftsByPerson } from './autoFill';
 // See migrations/2026-10-18_planner_jobs.sql.
 
 const MAX_WEEKS = 4;
-// A senior place is offered as a consultant shift; a junior or any-grade
-// place as a registrar one, which seniors can take too.
+// Grade-based places: senior → consultant offer, junior/any → registrar offer.
+// Rank-based places (e.g. RFDS Pilot / Flight Nurse / Medical Officer): the
+// place's own role string becomes the offer role, displayed as-is.
 const OFFER_LABEL = { consultant: 'senior', registrar: 'any grade' };
+const offerLabel = (role) => offerLabel(role) ?? role;
+// The offer role for a job_place: rank-specific roles use place.role directly;
+// grade-based places map to consultant/registrar.
+const placeOfferRole = (place) =>
+  place.role && !OFFER_LABEL[place.role] ? place.role
+  : place.grade === 'senior' ? 'consultant' : 'registrar';
 const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export default function PlannerTab({ departmentId, refData, onWeekTemplatesChange, singleDate = null, onSingleDateChange }) {
@@ -505,7 +512,7 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
   };
 
   const withdrawOffer = (card, job, role) => {
-    if (!window.confirm(`Take ${cardTitle(card, job)} (${OFFER_LABEL[role]}) off the volunteering list? Anyone who's volunteered for it will be dropped.`)) return;
+    if (!window.confirm(`Take ${cardTitle(card, job)} (${offerLabel(role)}) off the volunteering list? Anyone who's volunteered for it will be dropped.`)) return;
     run("Couldn't remove the offer", () => removeVolunteerOffer(card.theatre_activity_id, role));
   };
 
@@ -520,7 +527,7 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
     if (clash && !window.confirm(`${staff.name}: ${clash}. Book them on ${cardTitle(card, job)} anyway?`)) return;
     const slotPlace = layout.places.find(({ place, slots }) =>
       place.kind !== 'visitor'
-      && (place.grade === 'senior' ? 'consultant' : 'registrar') === role
+      && placeOfferRole(place) === role
       && !placeMismatch(place, staff, rankRows, { seniorsInJunior })
       && slots.some(slot => !slot.assignment && !slot.visitor));
     setVolunteerPick(null);
@@ -894,17 +901,18 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
 
     // Offering: empty staff places by the role they'd be offered as, and
     // which roles are already on offer (and not yet taken up).
-    const emptyByRole = { consultant: 0, registrar: 0 };
+    const emptyByRole = {};
     layout.places.forEach(({ place, slots }) => {
       if (place.kind === 'visitor') return;
-      const role = place.grade === 'senior' ? 'consultant' : 'registrar';
-      slots.forEach(slot => { if (!slot.assignment && !slot.visitor) emptyByRole[role] += 1; });
+      const role = placeOfferRole(place);
+      slots.forEach(slot => { if (!slot.assignment && !slot.visitor) emptyByRole[role] = (emptyByRole[role] || 0) + 1; });
     });
     const heldCount = (role) => cardAssignments.filter(a => a.role === role).length;
     const openOffer = (role) => offers.find(o =>
       o.theatre_activity_id === card.theatre_activity_id && o.role === role && !offerIsFilled(o, heldCount(role)));
     const offerRoles = !selectedStaff && card.date >= todayStr
-      ? ['consultant', 'registrar'].filter(role => emptyByRole[role] > 0 || openOffer(role))
+      ? [...new Set(layout.places.filter(({ place }) => place.kind !== 'visitor').map(({ place }) => placeOfferRole(place)))]
+          .filter(role => emptyByRole[role] > 0 || openOffer(role))
       : [];
 
     return (
@@ -1023,7 +1031,7 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
               className={`w-full text-[10px] font-semibold rounded border ${count > 0 ? 'text-white bg-blue-600 border-blue-700 hover:bg-blue-700' : 'text-blue-900 bg-blue-100 border-blue-400 hover:bg-blue-200'}`}
               title={count > 0 ? 'Tap to pick a volunteer' : 'On the volunteering list — tap to take it off'}
             >
-              Offered · {OFFER_LABEL[role]}{openOffer(role).service_disruption ? ' · disruption' : ''}{count > 0 ? ` · ${count} volunteer${count === 1 ? '' : 's'}` : ''}
+              Offered · {offerLabel(role)}{openOffer(role).service_disruption ? ' · disruption' : ''}{count > 0 ? ` · ${count} volunteer${count === 1 ? '' : 's'}` : ''}
             </button>
           );
         })() : (
@@ -1034,7 +1042,7 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
             className="w-full text-[10px] text-blue-800 border border-blue-500 rounded hover:bg-blue-50"
             title="Put this on the volunteering list and tell staff who can do it"
           >
-            Offer {OFFER_LABEL[role]}
+            Offer {offerLabel(role)}
           </button>
         )))}
       </div>
@@ -1906,7 +1914,7 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
                 <h2 className="text-lg font-bold text-gray-900">Offer {cardTitle(offerPick.card, offerPick.job)}</h2>
                 <p className="text-sm text-gray-600">
                   {new Date(`${offerPick.card.date}T00:00:00`).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' })}
-                  {' · '}{OFFER_LABEL[offerPick.role]}
+                  {' · '}{offerLabel(offerPick.role)}
                 </p>
               </div>
               <button onClick={() => setOfferPick(null)} className="p-1 hover:bg-gray-100 rounded-lg" aria-label="Close"><X size={20} /></button>
@@ -1941,7 +1949,7 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
                   <h2 className="text-lg font-bold text-gray-900">{cardTitle(card, job)}</h2>
                   <p className="text-sm text-gray-600">
                     {new Date(`${card.date}T00:00:00`).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' })}
-                    {' · '}{hhmm(card.start_time)}–{hhmm(card.end_time)} · offered {OFFER_LABEL[role]}
+                    {' · '}{hhmm(card.start_time)}–{hhmm(card.end_time)} · offered {offerLabel(role)}
                   </p>
                 </div>
                 <button onClick={() => setVolunteerPick(null)} className="p-1 hover:bg-gray-100 rounded-lg" aria-label="Close"><X size={20} /></button>
