@@ -79,14 +79,16 @@ export function isEligibleForOffer({
   skills = [],
   staffRank = null,
 }) {
-  if (!rankRow) return false;
   const isGradedOffer = offerRole === 'consultant' || offerRole === 'registrar';
   if (isGradedOffer) {
+    // Grade-based offer: needs rank_supervision_rules to determine grade.
+    if (!rankRow) return false;
     if (offerRole === 'consultant' && !canCoverSenior(rankRow)) return false;
     if (!gradeCanCover(offerGradeForRank(rankRow), requiredGrade)) return false;
   } else {
     // Rank-based offer (e.g. RFDS Pilot / Flight Nurse / Medical Officer):
-    // staff rank must match the offer's role exactly.
+    // staff rank must match the offer's role exactly. rank_supervision_rules
+    // are not used for these departments, so rankRow may be null — that's fine.
     if (staffRank !== offerRole) return false;
   }
   if (roleFilled) return false;

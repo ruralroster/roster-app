@@ -37,11 +37,17 @@ function isEligibleForOffer({
   activityName,
   restrictions = [],
   requiredSkills = [],
-  skills = []
+  skills = [],
+  staffRank = null
 }) {
-  if (!rankRow) return false;
-  if (offerRole === "consultant" && !canCoverSenior(rankRow)) return false;
-  if (!gradeCanCover(offerGradeForRank(rankRow), requiredGrade)) return false;
+  const isGradedOffer = offerRole === "consultant" || offerRole === "registrar";
+  if (isGradedOffer) {
+    if (!rankRow) return false;
+    if (offerRole === "consultant" && !canCoverSenior(rankRow)) return false;
+    if (!gradeCanCover(offerGradeForRank(rankRow), requiredGrade)) return false;
+  } else {
+    if (staffRank !== offerRole) return false;
+  }
   if (roleFilled) return false;
   if (!isAvailable) return false;
   if (activityName && restrictions.includes(activityName)) return false;
@@ -124,8 +130,7 @@ Deno.serve(async (req) => {
           activityName: card.activity_types?.name || null,
           restrictions: s.activity_restrictions || [],
           requiredSkills: card.activity_types?.required_advanced_skills || [],
-          skills: s.advanced_skills || [],
-          staffRank: s.rank || null,
+          skills: s.advanced_skills || []
         });
         if (!eligible) continue;
         if (!lists.has(s.staff_id)) lists.set(s.staff_id, { staff: s, lines: [] });
