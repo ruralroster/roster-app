@@ -180,6 +180,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
   // Day tab state
   const [todayAssignments, setTodayAssignments] = useState([]); // this staff member's own assignments
   const [todayAllAssignments, setTodayAllAssignments] = useState([]); // whole department's assignments, for the Morning/Afternoon/Night "who is where" lookup
+  const [prevDayAssignments, setPrevDayAssignments] = useState([]); // yesterday's RFDS assignments, for overnight First On display only
   const [todayOnCallRows, setTodayOnCall] = useState([]); // duty_assignments; see todayOnCall below
   // Which of "My allocations for today" row is expanded to show who else
   // is on that same session, if any.
@@ -413,7 +414,8 @@ export default function StaffRosterView({ departmentId, staffId }) {
         setTodayAssignments(assignRes.data);
         // Visitors (visiting surgeons, district doctors from DR App) are
         // listed with everyone else in "who is where".
-        setTodayAllAssignments([...allAssignRes.data, ...(prevAllAssignRes.data || []), ...visitorRes.data]);
+        setTodayAllAssignments([...allAssignRes.data, ...visitorRes.data]);
+        setPrevDayAssignments(prevAllAssignRes.data || []);
         setTodayOnCall(dutyRes.data);
       } catch (err) {
         setError(`Failed to load today's assignments: ${err.message}`);
@@ -1402,7 +1404,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                     // For RFDS, show aircraft/telehealth crew from the allocations data.
                     const FLIGHT_LOCS = ['Day 1 Aircraft', 'Night Aircraft', 'Day 2 Aircraft', 'Telehealth Day', 'Telehealth Night'];
                     const byLoc = {};
-                    for (const a of todayAllAssignments) {
+                    for (const a of [...todayAllAssignments, ...prevDayAssignments]) {
                       const loc = a.locations?.name;
                       if (!FLIGHT_LOCS.includes(loc)) continue;
                       (byLoc[loc] = byLoc[loc] || []).push(a);
