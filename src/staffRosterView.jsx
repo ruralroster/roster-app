@@ -1767,12 +1767,105 @@ export default function StaffRosterView({ departmentId, staffId }) {
           </div>
         );
       }
+      const starredSection = (
+        <>
+          {starredStaff.length === 0 && !error && (
+            <div className="bg-white rounded-lg shadow-sm p-6 mb-6">
+              <p className="text-xs font-semibold text-gray-600 uppercase mb-1">Starred Colleagues</p>
+              <p className="text-sm text-gray-500">
+                Search for a colleague on the Day tab and tap the star next to their name to pin them here.
+              </p>
+            </div>
+          )}
+          {starredStaff.length > 0 && (
+            <div className="bg-white rounded-lg shadow-sm p-6 mb-6">
+              <p className="text-xs font-semibold text-gray-600 uppercase mb-3">Starred Colleagues</p>
+              {starringError && <p className="text-xs text-red-700 mb-3">{starringError}</p>}
+              <div className="space-y-2">
+                {starredStaff.map(colleague => (
+                  <div key={colleague.favorite_id} className="border border-gray-200 rounded-lg">
+                    <div className="flex items-center justify-between gap-2 p-3">
+                      <button
+                        onClick={() => handleToggleExpandStarred(colleague)}
+                        className="flex-1 text-left flex items-center gap-2 min-w-0"
+                      >
+                        <ChevronDown
+                          size={16}
+                          className={`text-gray-400 transition-transform flex-shrink-0 ${expandedStarredId === colleague.starred_staff_id ? 'rotate-180' : ''}`}
+                        />
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => { e.stopPropagation(); handleViewStaffDetail(colleague.starred_staff_id); }}
+                          onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); handleViewStaffDetail(colleague.starred_staff_id); } }}
+                          className="font-medium text-gray-900 hover:underline hover:text-blue-700 truncate"
+                        >
+                          {colleague.staff?.name}
+                        </span>
+                      </button>
+                      <button
+                        onClick={() => handleToggleStar(colleague.starred_staff_id)}
+                        title="Remove from starred"
+                        className="p-1 hover:bg-yellow-50 rounded-lg flex-shrink-0"
+                      >
+                        <Star size={18} className="fill-yellow-400 text-yellow-500" />
+                      </button>
+                      <button
+                        onClick={() => handleOpenCrossover(colleague)}
+                        title="Compare this week"
+                        className="flex items-center gap-1 px-2 py-1 bg-purple-100 hover:bg-purple-200 text-purple-900 text-xs font-medium rounded-lg transition flex-shrink-0"
+                      >
+                        <Shuffle size={14} /> Crossover
+                      </button>
+                    </div>
+                    {expandedStarredId === colleague.starred_staff_id && (
+                      <div className="border-t border-gray-100 p-3">
+                        {loadingColleagueWeek ? (
+                          <div className="text-center py-4">
+                            <Loader size={20} className="text-blue-600 animate-spin mx-auto" />
+                          </div>
+                        ) : colleagueWeekAssignments.length === 0 ? (
+                          <p className="text-xs text-gray-500">No assignments this week</p>
+                        ) : (
+                          <div className="space-y-2">
+                            {(() => {
+                              const byDate = new Map();
+                              dedupeAssignmentsByShift(colleagueWeekAssignments).forEach((assignment) => {
+                                if (!byDate.has(assignment.date)) byDate.set(assignment.date, []);
+                                byDate.get(assignment.date).push(assignment);
+                              });
+                              return Array.from(byDate.entries()).map(([date, assignments]) => (
+                                <div key={date}>
+                                  <p className="text-xs font-semibold text-gray-600 uppercase">
+                                    {new Date(date).toLocaleDateString('en-AU', { weekday: 'short', month: 'short', day: 'numeric' })}
+                                  </p>
+                                  {assignments.map((assignment) => (
+                                    <p key={assignment.assignment_id} className="text-sm text-gray-700">
+                                      {assignment.locations?.name} — {assignment.shifts?.name} ({assignment.shifts?.start_time?.slice(0, 5)}-{assignment.shifts?.end_time?.slice(0, 5)})
+                                    </p>
+                                  ))}
+                                </div>
+                              ));
+                            })()}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      );
+
       if (multiSite) {
         return (
           <div className="p-4 pb-24">
             <div className="max-w-3xl mx-auto">
               {viewSwitch}
               <MySitesCalendar sites={mySites} staffName={staffMember?.name} staffId={staffId} />
+              {starredSection}
             </div>
           </div>
         );
@@ -1820,97 +1913,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
               </div>
             )}
 
-            {starredStaff.length === 0 && !error && (
-              <div className="bg-white rounded-lg shadow-sm p-6 mb-6">
-                <p className="text-xs font-semibold text-gray-600 uppercase mb-1">Starred Colleagues</p>
-                <p className="text-sm text-gray-500">
-                  Search for a colleague on the Day tab and tap the star next to their name to pin them here.
-                </p>
-              </div>
-            )}
-
-            {starredStaff.length > 0 && (
-              <div className="bg-white rounded-lg shadow-sm p-6 mb-6">
-                <p className="text-xs font-semibold text-gray-600 uppercase mb-3">Starred Colleagues</p>
-                {starringError && (
-                  <p className="text-xs text-red-700 mb-3">{starringError}</p>
-                )}
-                <div className="space-y-2">
-                  {starredStaff.map(colleague => (
-                    <div key={colleague.favorite_id} className="border border-gray-200 rounded-lg">
-                      <div className="flex items-center justify-between gap-2 p-3">
-                        <button
-                          onClick={() => handleToggleExpandStarred(colleague)}
-                          className="flex-1 text-left flex items-center gap-2 min-w-0"
-                        >
-                          <ChevronDown
-                            size={16}
-                            className={`text-gray-400 transition-transform flex-shrink-0 ${expandedStarredId === colleague.starred_staff_id ? 'rotate-180' : ''}`}
-                          />
-                          <span
-                            role="button"
-                            tabIndex={0}
-                            onClick={(e) => { e.stopPropagation(); handleViewStaffDetail(colleague.starred_staff_id); }}
-                            onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); handleViewStaffDetail(colleague.starred_staff_id); } }}
-                            className="font-medium text-gray-900 hover:underline hover:text-blue-700 truncate"
-                          >
-                            {colleague.staff?.name}
-                          </span>
-                        </button>
-                        <button
-                          onClick={() => handleToggleStar(colleague.starred_staff_id)}
-                          title="Remove from starred"
-                          className="p-1 hover:bg-yellow-50 rounded-lg flex-shrink-0"
-                        >
-                          <Star size={18} className="fill-yellow-400 text-yellow-500" />
-                        </button>
-                        <button
-                          onClick={() => handleOpenCrossover(colleague)}
-                          title="Compare this week"
-                          className="flex items-center gap-1 px-2 py-1 bg-purple-100 hover:bg-purple-200 text-purple-900 text-xs font-medium rounded-lg transition flex-shrink-0"
-                        >
-                          <Shuffle size={14} /> Crossover
-                        </button>
-                      </div>
-
-                      {expandedStarredId === colleague.starred_staff_id && (
-                        <div className="border-t border-gray-100 p-3">
-                          {loadingColleagueWeek ? (
-                            <div className="text-center py-4">
-                              <Loader size={20} className="text-blue-600 animate-spin mx-auto" />
-                            </div>
-                          ) : colleagueWeekAssignments.length === 0 ? (
-                            <p className="text-xs text-gray-500">No assignments this week</p>
-                          ) : (
-                            <div className="space-y-2">
-                              {(() => {
-                                const byDate = new Map();
-                                dedupeAssignmentsByShift(colleagueWeekAssignments).forEach((assignment) => {
-                                  if (!byDate.has(assignment.date)) byDate.set(assignment.date, []);
-                                  byDate.get(assignment.date).push(assignment);
-                                });
-                                return Array.from(byDate.entries()).map(([date, assignments]) => (
-                                  <div key={date}>
-                                    <p className="text-xs font-semibold text-gray-600 uppercase">
-                                      {new Date(date).toLocaleDateString('en-AU', { weekday: 'short', month: 'short', day: 'numeric' })}
-                                    </p>
-                                    {assignments.map((assignment) => (
-                                      <p key={assignment.assignment_id} className="text-sm text-gray-700">
-                                        {assignment.locations?.name} — {assignment.shifts?.name} ({assignment.shifts?.start_time?.slice(0, 5)}-{assignment.shifts?.end_time?.slice(0, 5)})
-                                      </p>
-                                    ))}
-                                  </div>
-                                ));
-                              })()}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+            {starredSection}
 
             {loadingWeek ? (
               <div className="text-center py-8">
