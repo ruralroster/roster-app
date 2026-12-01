@@ -50,22 +50,19 @@ export const PHC_SHIFT_CODES  = new Set(['TPHC','PHC','PHCM','QE','QEJ','QL','OC
 // D2, SBYD, SBYN don't hold a duty slot.
 export function rfdsDutyKey(section, rawShift) {
   const shift = (rawShift || '').replace(/^\*/, '').trim();
+  // Telehealth codes appear in Medical Officers section (not a separate
+  // Telehealth section), so match by code regardless of section.
+  if (shift === 'THD' || shift === 'THD2') return 'day_telehealth';
+  if (shift === 'THN')                     return 'night_telehealth';
   if (shift === 'D1') {
     if (section === 'Medical Officers') return 'day_mo';
     if (section === 'Nursing')          return 'day_nurse';
     if (section === 'Pilots')           return 'day_pilot';
-    if (section === 'Telehealth')       return 'day_telehealth';
   }
   if (shift === 'N') {
     if (section === 'Medical Officers') return 'night_mo';
     if (section === 'Nursing')          return 'night_nurse';
     if (section === 'Pilots')           return 'night_pilot';
-    if (section === 'Telehealth')       return 'night_telehealth';
-  }
-  // Telehealth section uses THD/THD2 for day shifts, THN for night
-  if (section === 'Telehealth') {
-    if (shift === 'THD' || shift === 'THD2') return 'day_telehealth';
-    if (shift === 'THN')                     return 'night_telehealth';
   }
   return null;
 }
