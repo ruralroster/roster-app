@@ -1544,12 +1544,15 @@ export default function StaffRosterView({ departmentId, staffId }) {
                   // Day 2 allocation. Only show the section if there's a
                   // shift that genuinely begins in the afternoon window.
                   if (department?.roster_import_format === 'rfds' && groupKey === 'afternoon') {
+                    // Day 2 starts at 10:00; D1 starts at 06:00. Use 08:00
+                    // as the cutoff: only show Day 2 if a shift starts at
+                    // or after 08:00 (i.e. not a D1 that spills into the
+                    // afternoon window).
                     const toMins = t => { if (!t) return 0; const [h, m] = (t || '').split(':'); return +h * 60 + +m; };
-                    const afStart = toMins(sessionBoundaries.afternoonStart);
-                    const hasAfternoonStart = groupedAssignments.afternoon.some(
-                      a => toMins(a.shifts?.start_time) >= afStart
+                    const hasDay2Start = groupedAssignments.afternoon.some(
+                      a => toMins(a.shifts?.start_time) >= 8 * 60
                     );
-                    if (!hasAfternoonStart) return null;
+                    if (!hasDay2Start) return null;
                   }
 
                   // One card per location+activity (not per assignment, and
