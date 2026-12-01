@@ -7493,6 +7493,49 @@ export async function setMyBirthday(staffId, birthday) {
   }
 }
 
+// ── Flight legs ──────────────────────────────────────────────────────────────
+
+export async function insertFlightLeg({ staffId, departmentId, legName, startedAt }) {
+  try {
+    const { data, error } = await supabase.from('flight_legs').insert({
+      staff_id: staffId,
+      department_id: departmentId,
+      leg_name: legName.trim(),
+      started_at: startedAt,
+    }).select('flight_leg_id').single();
+    return { data, error };
+  } catch (err) {
+    return { data: null, error: err };
+  }
+}
+
+export async function completeFlightLeg({ flightLegId, completedAt, durationSeconds }) {
+  try {
+    const { error } = await supabase.from('flight_legs')
+      .update({ completed_at: completedAt, duration_seconds: durationSeconds })
+      .eq('flight_leg_id', flightLegId);
+    return { error };
+  } catch (err) {
+    return { error: err };
+  }
+}
+
+export async function getRecentFlightLegs(staffId, limit = 20) {
+  try {
+    const { data, error } = await supabase.from('flight_legs')
+      .select('flight_leg_id, leg_name, started_at, completed_at, duration_seconds')
+      .eq('staff_id', staffId)
+      .not('completed_at', 'is', null)
+      .order('started_at', { ascending: false })
+      .limit(limit);
+    return { data: data || [], error };
+  } catch (err) {
+    return { data: [], error: err };
+  }
+}
+
+// ── Birthdays ─────────────────────────────────────────────────────────────────
+
 // [{ staff_id, name, dairy_free, gluten_free }] whose birthday it is
 // today in this department.
 export async function getBirthdaysToday(departmentId) {

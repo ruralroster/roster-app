@@ -12,6 +12,7 @@ import useScreenTime from './useScreenTime';
 import { setFullTimeHoursPerWeek } from './fteFortnight';
 import MySitesCalendar from './MySitesCalendar';
 import VariationsReminder from './VariationsReminder';
+import FlightLegTimer from './FlightLegTimer';
 import DepartmentWeekGrid from './DepartmentWeekGrid';
 import { supabase } from './supabaseClient';
 import {
@@ -387,11 +388,23 @@ export default function StaffRosterView({ departmentId, staffId }) {
     const loadDay = async () => {
       setLoadingDay(true);
       try {
-        const [assignRes, allAssignRes, dutyRes, visitorRes] = await Promise.all([
+        // For RFDS: night crew run 18:00–06:00, so their assignments are stored
+        // under the previous calendar date. When viewing today before 06:00 we
+        // also fetch yesterday's assignments; the shiftActive filter in the
+        // First On section already handles which ones to show.
+        const isViewingToday = toLocalDateStr(dayViewDate) === toLocalDateStr(new Date());
+        const isOvernightWindow = new Date().getHours() < 6;
+        const prevDay = new Date(dayViewDate);
+        prevDay.setDate(prevDay.getDate() - 1);
+
+        const [assignRes, allAssignRes, dutyRes, visitorRes, prevAllAssignRes] = await Promise.all([
           staffId ? getStaffAssignmentsForStaffDate(staffId, dayViewDate) : Promise.resolve({ data: [], error: null }),
           getStaffAssignmentsForDate(departmentId, dayViewDate),
           getDutyAssignmentsForDate(departmentId, dayViewDate),
           getVisitorAssignmentsForDate(departmentId, dayViewDate),
+          isViewingToday && isOvernightWindow
+            ? getStaffAssignmentsForDate(departmentId, prevDay)
+            : Promise.resolve({ data: [], error: null }),
         ]);
         if (assignRes.error) throw assignRes.error;
         if (allAssignRes.error) throw allAssignRes.error;
@@ -400,7 +413,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
         setTodayAssignments(assignRes.data);
         // Visitors (visiting surgeons, district doctors from DR App) are
         // listed with everyone else in "who is where".
-        setTodayAllAssignments([...allAssignRes.data, ...visitorRes.data]);
+        setTodayAllAssignments([...allAssignRes.data, ...(prevAllAssignRes.data || []), ...visitorRes.data]);
         setTodayOnCall(dutyRes.data);
       } catch (err) {
         setError(`Failed to load today's assignments: ${err.message}`);
@@ -2131,6 +2144,10 @@ export default function StaffRosterView({ departmentId, staffId }) {
             <CollapsibleSection title="My Variations">
               <MyCallbacks staffId={staffId} dutyTypes={dutyTypes} refreshKey={callbacksVersion} />
             </CollapsibleSection>
+
+            {staffMember?.rank === 'Pilot' && (
+              <FlightLegTimer staffId={staffId} departmentId={departmentId} />
+            )}
 
             {/* Shared error box for Notify Sick and Volunteer below */}
             {volunteerError && (
