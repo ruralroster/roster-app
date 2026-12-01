@@ -673,9 +673,15 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
             dutyRows.push({ department_id: departmentId, date: iso, duty_type: key, staff_id: staff.staff_id });
           }
         }
-        if (dutyRows.length) {
-          const { error: dutyError } = await upsertRfdsdutyAssignments(dutyRows);
-          setDutyAssignmentResult({ count: dutyRows.length, error: dutyError ? dutyError.message || String(dutyError) : null });
+        // Deduplicate by (date, duty_type) — two MOs on D1 on the same day
+        // both map to day_mo; Supabase rejects two rows with the same conflict
+        // key in one batch. Keep the last match (arbitrary but consistent).
+        const dutyMap = new Map();
+        for (const row of dutyRows) dutyMap.set(`${row.date}|${row.duty_type}`, row);
+        const dedupedDutyRows = [...dutyMap.values()];
+        if (dedupedDutyRows.length) {
+          const { error: dutyError } = await upsertRfdsdutyAssignments(dedupedDutyRows);
+          setDutyAssignmentResult({ count: dedupedDutyRows.length, error: dutyError ? dutyError.message || String(dutyError) : null });
         } else {
           setDutyAssignmentResult({ count: 0, error: null });
         }
