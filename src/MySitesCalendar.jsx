@@ -29,7 +29,7 @@ export default function MySitesCalendar({ sites, staffName, staffId }) {
   const [view, setView] = useState(() => { try { return localStorage.getItem('rstar-week-view') || 'list'; } catch { return 'list'; } });
   const setAndSaveView = (v) => { try { localStorage.setItem('rstar-week-view', v); } catch {} setView(v); };
   const [from, setFrom] = useState(() => toLocalDateStr(getMondayOfWeek(new Date())));
-  const span = view === 'calendar' ? 7 : 14;
+  const span = view === 'calendar' ? 28 : 14;
   const to = addDays(from, span - 1);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -140,19 +140,31 @@ export default function MySitesCalendar({ sites, staffName, staffId }) {
               const dayNum = new Date(`${date}T00:00:00`).getDate();
               const shifts = items.filter(r => r.kind === 'shift');
               const hasLeave = items.some(r => r.kind === 'leave');
+              const shiftCode = (r) => {
+                const l = (r.location_name || '').toLowerCase();
+                if (l.includes('night aircraft')) return 'NA';
+                if (l.includes('day 1') || l.includes('day1')) return 'D1';
+                if (l.includes('day 2') || l.includes('day2')) return 'D2';
+                if (l.includes('telehealth night')) return 'TN';
+                if (l.includes('telehealth')) return 'TH';
+                const h = r.start_time ? parseInt(r.start_time) : -1;
+                if (h >= 18 || (h >= 0 && h < 6)) return 'N';
+                if (h >= 12) return 'PM';
+                if (h >= 6) return 'AM';
+                return (r.location_name || r.department_name || '?').split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 3);
+              };
               return (
-                <div key={date} className="flex flex-col items-center gap-0.5 pb-1">
+                <div key={date} className="flex flex-col items-center gap-0.5 pb-2">
                   <div className={`w-7 h-7 flex items-center justify-center rounded-full text-xs font-semibold mb-0.5
-                    ${isToday ? 'bg-blue-600 text-white' : shifts.length || hasLeave ? 'text-gray-900' : 'text-gray-400'}`}>
+                    ${isToday ? 'bg-blue-600 text-white' : 'text-gray-500'}`}>
                     {dayNum}
                   </div>
                   {shifts.map(r => (
-                    <div key={r.ref_id} className="w-full text-[9px] leading-tight px-1 py-0.5 rounded border" style={pillStyle(r.department_name)}>
-                      <div className="font-semibold truncate">{r.location_name || r.department_name}</div>
-                      {r.start_time && <div className="opacity-75">{hhmm(r.start_time)}–{hhmm(r.end_time)}</div>}
+                    <div key={r.ref_id} className="w-full text-[9px] font-bold leading-tight px-1 py-0.5 rounded" style={pillStyle(r.department_name)}>
+                      {shiftCode(r)}
                     </div>
                   ))}
-                  {hasLeave && <div className="w-full text-[9px] text-center px-1 py-0.5 rounded bg-orange-100 text-orange-700 font-semibold">Leave</div>}
+                  {hasLeave && <div className="w-full text-[9px] font-bold text-center px-1 py-0.5 rounded bg-orange-100 text-orange-700">LV</div>}
                 </div>
               );
             })}

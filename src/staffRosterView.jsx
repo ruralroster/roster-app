@@ -20,6 +20,7 @@ import {
   getStaffAssignmentsForStaffDate,
   getStaffAssignmentsForDate,
   getStaffAssignmentsForWeek,
+  getStaffAssignmentsForDateRange,
   getVisitorAssignmentsForDate,
   getAllOnCallAssignmentsForWeek,
   getDutyAssignmentsForDate,
@@ -437,7 +438,10 @@ export default function StaffRosterView({ departmentId, staffId }) {
       setLoadingWeek(true);
       try {
         const weekStart = getMondayOfWeek(currentDate);
-        const { data, error: weekError } = await getStaffAssignmentsForWeek(staffId, weekStart);
+        const fourWeeksEnd = new Date(weekStart); fourWeeksEnd.setDate(fourWeeksEnd.getDate() + 27);
+        const { data, error: weekError } = weekView === 'calendar'
+          ? await getStaffAssignmentsForDateRange(staffId, weekStart, fourWeeksEnd)
+          : await getStaffAssignmentsForWeek(staffId, weekStart);
         if (weekError) throw weekError;
         setWeekAssignments(data);
       } catch (err) {
@@ -448,7 +452,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
     };
 
     loadWeek();
-  }, [activeTab, staffId, departmentId, currentDate]);
+  }, [activeTab, staffId, departmentId, currentDate, weekView]);
 
   // Load starred colleagues
   useEffect(() => {
@@ -1922,10 +1926,23 @@ export default function StaffRosterView({ departmentId, staffId }) {
                 if (!byDate.has(a.date)) byDate.set(a.date, []);
                 byDate.get(a.date).push(a);
               });
-              const calDays = Array.from({ length: 7 }, (_, i) => {
+              const calDays = Array.from({ length: 28 }, (_, i) => {
                 const d = new Date(weekStart); d.setDate(d.getDate() + i); return toLocalDateStr(d);
               });
               const todayStr = toLocalDateStr(new Date());
+              const shiftCode = (locName, startTime) => {
+                const l = (locName || '').toLowerCase();
+                if (l.includes('night aircraft')) return 'NA';
+                if (l.includes('day 1') || l.includes('day1')) return 'D1';
+                if (l.includes('day 2') || l.includes('day2')) return 'D2';
+                if (l.includes('telehealth night') || l === 'telehealth n') return 'TN';
+                if (l.includes('telehealth')) return 'TH';
+                const h = startTime ? parseInt(startTime) : -1;
+                if (h >= 18 || (h >= 0 && h < 6)) return 'N';
+                if (h >= 12) return 'PM';
+                if (h >= 6) return 'AM';
+                return (locName || '?').split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 3);
+              };
               return (
                 <div className="bg-white rounded-lg shadow-sm p-4">
                   <div className="grid grid-cols-7 gap-1 text-center">
@@ -1937,18 +1954,18 @@ export default function StaffRosterView({ departmentId, staffId }) {
                       const isToday = date === todayStr;
                       const dayNum = new Date(`${date}T00:00:00`).getDate();
                       return (
-                        <div key={date} className="flex flex-col items-center gap-0.5 pb-1">
+                        <div key={date} className="flex flex-col items-center gap-0.5 pb-2">
                           <div className={`w-7 h-7 flex items-center justify-center rounded-full text-xs font-semibold mb-0.5
-                            ${isToday ? 'bg-blue-600 text-white' : assignments.length ? 'text-gray-900' : 'text-gray-400'}`}>
+                            ${isToday ? 'bg-blue-600 text-white' : 'text-gray-500'}`}>
                             {dayNum}
                           </div>
                           {assignments.map(a => {
                             const cat = jobCategoryFor(a.locations?.name, activityNameFor(a));
                             const style = jobCardStyle(cat);
+                            const code = shiftCode(a.locations?.name, a.shifts?.start_time);
                             return (
-                              <div key={a.assignment_id} className="w-full text-[9px] leading-tight px-1 py-0.5 rounded border" style={style}>
-                                <div className="font-semibold truncate">{a.locations?.name}</div>
-                                {a.shifts?.start_time && <div className="opacity-70">{a.shifts.start_time.slice(0,5)}–{a.shifts.end_time?.slice(0,5)}</div>}
+                              <div key={a.assignment_id} className="w-full text-[9px] font-bold leading-tight px-1 py-0.5 rounded" style={style}>
+                                {code}
                               </div>
                             );
                           })}

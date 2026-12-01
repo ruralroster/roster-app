@@ -1352,6 +1352,23 @@ export async function getStaffAssignmentsForWeek(staffId, weekStartDate) {
   }
 }
 
+export async function getStaffAssignmentsForDateRange(staffId, fromDate, toDate) {
+  const fromStr = toLocalDateStr(fromDate);
+  const toStr = toLocalDateStr(toDate);
+  try {
+    const { data, error } = await supabase
+      .from('staff_assignments')
+      .select('*, locations(name), shifts(name, start_time, end_time, session), theatre_activities(activity_id)')
+      .eq('staff_id', staffId)
+      .gte('date', fromStr)
+      .lte('date', toStr)
+      .order('date');
+    return { data: data || [], error };
+  } catch (err) {
+    return { data: [], error: err };
+  }
+}
+
 // Same week of assignments as getStaffAssignmentsForWeek, but with each row
 // annotated with `activity_name` — staff_assignments has no activity_id of
 // its own, so it's resolved by matching date + location_id against
