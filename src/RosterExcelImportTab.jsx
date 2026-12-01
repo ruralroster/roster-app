@@ -130,6 +130,21 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
   const [sheetName, setSheetName] = useState('');
   const [weekRanges, setWeekRanges] = useState([]);
   const [weekIndex, setWeekIndex] = useState(0);
+  // RFDS: date range to import — defaults to current calendar fortnight
+  const [rfdsFromDate, setRfdsFromDate] = useState(() => {
+    const t = new Date(); t.setDate(t.getDate() - t.getDay() + 1); // Monday of this week
+    // Round down to nearest 2-week block from a known epoch (2024-01-01)
+    const epoch = new Date('2024-01-01'); const diff = Math.floor((t - epoch) / 86400000);
+    const offset = diff % 14; t.setDate(t.getDate() - offset);
+    return t.toISOString().slice(0, 10);
+  });
+  const [rfdsToDate, setRfdsToDate] = useState(() => {
+    const t = new Date(); t.setDate(t.getDate() - t.getDay() + 1);
+    const epoch = new Date('2024-01-01'); const diff = Math.floor((t - epoch) / 86400000);
+    const offset = diff % 14; t.setDate(t.getDate() - offset + 13);
+    return t.toISOString().slice(0, 10);
+  });
+  const [dutyAssignmentResult, setDutyAssignmentResult] = useState(null);
   const [results, setResults] = useState(null); // dry-run or real results, from importRosterWeek
   // What importRosterWeek found (dry run) or removed (real run) already on
   // file for the exact dates being imported, before writing the new ones —
@@ -237,12 +252,14 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
     setMissingStaff(null);
     setResults(null);
     setDeletionSummary(null);
+    setDutyAssignmentResult(null);
   };
 
   const handleFormatChange = (nextFormat) => {
     setFormat(nextFormat);
     setResults(null);
     setDeletionSummary(null);
+    setDutyAssignmentResult(null);
     setMissingStaff(null);
     if (workbook && nextFormat === 'ed') {
       const names = getEdSheetNames(workbook);
@@ -601,11 +618,17 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
       if (format === 'rfds') {
         const baseName = (departmentName || '').replace(/\s+(aeromedical|phc|primary health care).*/i, '').trim() || 'Cairns';
         const { people: rfdsP } = parseRfdsRoster(rawBuffer, baseName);
-        // Only import people who have a staff record in this department —
-        // the spreadsheet covers all bases and both PHC/aeromedical streams,
-        // so unmatched names are simply not part of this department.
         const knownNames = new Set([...staffList, ...extraStaff].map(s => s.name.trim().toLowerCase()));
-        people = rfdsP.filter(p => knownNames.has(p.rawLabel.trim().toLowerCase()));
+        const filtered = rfdsP.filter(p => knownNames.has(p.rawLabel.trim().toLowerCase()));
+        // Filter days to the selected date range (DD/MM/YYYY → YYYY-MM-DD compare)
+        const toISO = (ddmmyyyy) => { const [d,m,y] = ddmmyyyy.split('/'); return `${y}-${m}-${d}`; };
+        people = filtered.map(p => ({
+          ...p,
+          days: p.days.filter(day => {
+            const iso = toISO(day.date);
+            return (!rfdsFromDate || iso >= rfdsFromDate) && (!rfdsToDate || iso <= rfdsToDate);
+          }),
+        })).filter(p => p.days.length > 0);
       } else if (format === 'shift_list') {
         // Saved code mappings are applied per shift name inside the parser,
         // since a day can hold several.
@@ -646,12 +669,15 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
             if (!key) continue;
             // DD/MM/YYYY → YYYY-MM-DD
             const [dd, mm, yyyy] = day.date.split('/');
-            dutyRows.push({ department_id: departmentId, date: `${yyyy}-${mm}-${dd}`, duty_type: key, staff_id: staff.staff_id });
+            const iso = `${yyyy}-${mm}-${dd}`;
+            dutyRows.push({ department_id: departmentId, date: iso, duty_type: key, staff_id: staff.staff_id });
           }
         }
         if (dutyRows.length) {
           const { error: dutyError } = await upsertRfdsdutyAssignments(dutyRows);
-          if (dutyError) console.error('RFDS duty assignments failed:', dutyError);
+          setDutyAssignmentResult({ count: dutyRows.length, error: dutyError ? dutyError.message || String(dutyError) : null });
+        } else {
+          setDutyAssignmentResult({ count: 0, error: null });
         }
       }
 
@@ -880,7 +906,23 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
         </div>
       )}
 
-      {workbook && (
+      {workbook && format === 'rfds' && (
+        <div className="mb-4">
+          <label className="block text-xs font-semibold text-gray-600 uppercase mb-2">Dates to import</label>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-xs text-gray-500 mb-1">From</label>
+              <input type="date" value={rfdsFromDate} onChange={e => { setRfdsFromDate(e.target.value); setResults(null); setDutyAssignmentResult(null); }} className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-500 mb-1">To</label>
+              <input type="date" value={rfdsToDate} onChange={e => { setRfdsToDate(e.target.value); setResults(null); setDutyAssignmentResult(null); }} className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm" />
+            </div>
+          </div>
+          <p className="text-xs text-gray-500 mt-1">Leave both blank to import the whole spreadsheet.</p>
+        </div>
+      )}
+      {workbook && format !== 'rfds' && (
         <div className="mb-4">
           <label className="block text-xs font-semibold text-gray-600 uppercase mb-2">{['shift_list', 'tully', 'gastro', 'mareeba', 'admin'].includes(format) ? 'Dates to import' : 'Week to import'}</label>
           <select
@@ -1082,6 +1124,16 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
               </>
             )}
           </p>
+        </div>
+      )}
+
+      {dutyAssignmentResult && !wasDryRun && (
+        <div className={`mb-3 p-3 rounded-lg text-sm font-medium ${dutyAssignmentResult.error ? 'bg-red-50 border border-red-200 text-red-800' : 'bg-green-50 border border-green-200 text-green-800'}`}>
+          {dutyAssignmentResult.error
+            ? `First On assignments failed: ${dutyAssignmentResult.error}`
+            : dutyAssignmentResult.count === 0
+              ? 'No First On assignments to create (no D1/N duty codes in range).'
+              : `${dutyAssignmentResult.count} First On assignment${dutyAssignmentResult.count === 1 ? '' : 's'} written.`}
         </div>
       )}
 
