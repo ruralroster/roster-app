@@ -1431,12 +1431,13 @@ export default function StaffRosterView({ departmentId, staffId }) {
                   return (
                     <div className="bg-white rounded-lg shadow-xl p-6 mb-6">
                       <h2 className="font-bold mb-3" style={{ fontFamily: "'Comic Neue', cursive", color: '#dc2626', fontSize: '1.75rem' }}>Critical Numbers</h2>
-                      <div className="space-y-2">
+                      <div className="flex gap-3">
                         {nums.map((n, i) => (
-                          <div key={i} className="flex items-center justify-between p-3 rounded-lg border border-red-100 bg-red-50">
-                            <span className="text-sm font-semibold text-gray-800">{n.label}</span>
-                            <a href={`tel:${n.phone.replace(/\s/g, '')}`} className="text-sm font-medium text-red-700 hover:underline">{n.phone}</a>
-                          </div>
+                          <a key={i} href={`tel:${n.phone.replace(/\s/g, '')}`}
+                            className="flex-1 flex flex-col items-center justify-center gap-1 p-4 rounded-xl bg-red-600 hover:bg-red-700 active:bg-red-800 text-white text-center transition">
+                            <span className="text-xs font-semibold leading-tight">{n.label}</span>
+                            <span className="text-sm font-bold">{n.phone}</span>
+                          </a>
                         ))}
                       </div>
                     </div>
@@ -1503,7 +1504,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                                 <div className="flex gap-1">
                                   {sessions.map(g => (
                                     <span key={g} className="px-2 py-0.5 bg-orange-100 text-orange-800 text-xs font-semibold rounded-full">
-                                      {SESSION_GROUP_LABELS[g].replace(' Allocations', '')}
+                                      {department?.roster_import_format === 'rfds' ? { morning: 'Day 1', afternoon: 'Day 2', night: 'Night' }[g] : SESSION_GROUP_LABELS[g].replace(' Allocations', '')}
                                     </span>
                                   ))}
                                 </div>
@@ -1595,7 +1596,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                   byLocationActivity.sort((a, b) => placeOf(a) - placeOf(b));
 
                   return (
-                    <CollapsibleSection key={groupKey} title={SESSION_GROUP_LABELS[groupKey]}>
+                    <CollapsibleSection key={groupKey} title={department?.roster_import_format === 'rfds' ? ({ morning: 'Day 1', afternoon: 'Day 2', night: 'Night' })[groupKey] : SESSION_GROUP_LABELS[groupKey]}>
                       {byLocationActivity.length === 0 ? (
                         <p className="text-sm text-gray-500">No assignments.</p>
                       ) : (
