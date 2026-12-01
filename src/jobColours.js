@@ -33,6 +33,7 @@ export const JOB_COLOURS = {
   theatre: { label: 'Theatre', card: '#E0F6FE', border: '#0091C7', box: '#7FD7F7' },
   maternity: { label: 'Maternity', card: '#FFEFEF', border: '#E04848', box: '#FFA6A6' },
   admin: { label: 'Admin', card: '#FFFBE0', border: '#D4A800', box: '#FFE873' },
+  aeromedical: { label: 'Aeromedical', card: '#EEF2FF', border: '#4F46E5', box: '#A5B4FC' },
 };
 
 // Order job types are grouped in (the Planner's job palette and day
@@ -54,6 +55,7 @@ function categoryForText(text) {
   if (/theatre|theater|\bot\b|endo|dental|surg|anaes|lscs|procedur/i.test(text)) return 'theatre';
   if (/maternity|obstet|\bobs\b|birth|labour/i.test(text)) return 'maternity';
   if (/\bward/i.test(text)) return 'ward';
+  if (/^(nursing|pilots?|medical officers?|telehealth)$/i.test(text)) return 'aeromedical';
   return null;
 }
 

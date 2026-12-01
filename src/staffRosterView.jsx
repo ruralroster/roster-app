@@ -1434,9 +1434,8 @@ export default function StaffRosterView({ departmentId, staffId }) {
                       <div className="flex gap-3">
                         {nums.map((n, i) => (
                           <a key={i} href={`tel:${n.phone.replace(/\s/g, '')}`}
-                            className="flex-1 flex flex-col items-center justify-center gap-1 p-4 rounded-xl bg-teal-600 hover:bg-teal-700 active:bg-teal-800 text-white text-center transition">
-                            <span className="text-xs font-semibold leading-tight">{n.label}</span>
-                            <span className="text-sm font-bold">{n.phone}</span>
+                            className="flex-1 flex items-center justify-center p-4 rounded-xl bg-teal-600 hover:bg-teal-700 active:bg-teal-800 text-white text-center transition">
+                            <span className="text-sm font-semibold leading-tight">{n.label}</span>
                           </a>
                         ))}
                       </div>

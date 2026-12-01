@@ -62,6 +62,11 @@ export function rfdsDutyKey(section, rawShift) {
     if (section === 'Pilots')           return 'night_pilot';
     if (section === 'Telehealth')       return 'night_telehealth';
   }
+  // Telehealth section uses THD/THD2 for day shifts, THN for night
+  if (section === 'Telehealth') {
+    if (shift === 'THD' || shift === 'THD2') return 'day_telehealth';
+    if (shift === 'THN')                     return 'night_telehealth';
+  }
   return null;
 }
 
