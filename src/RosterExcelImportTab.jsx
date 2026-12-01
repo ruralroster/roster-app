@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import { AlertCircle, Loader, Upload, X } from 'lucide-react';
-import { importRosterWeek, createStaff, updateStaffFTE, updateStaffPayrollNumber, updateDepartmentRosterImportFormat, getRosterImportMappings, saveRosterImportMapping, deleteRosterImportMapping } from './supabaseClient';
+import { importRosterWeek, createStaff, updateStaffFTE, updateStaffPayrollNumber, updateDepartmentRosterImportFormat, getRosterImportMappings, saveRosterImportMapping, deleteRosterImportMapping, upsertRfdsdutyAssignments } from './supabaseClient';
 import { getWeekDateRanges, parseRosterWeek, applyCodeMappings, applyPrimaryAllocation, resolveShiftCode, resolveRmoShiftCode, resolveInternShiftCode, getClassicStaffRoster, matchStaffName, suggestStaffMatches, cleanStaffLabel, staffLabelKey } from './rosterExcelImport';
 import { getEdSheetNames, getEdWeekDateRanges, parseEdWeek, getEdStaffRoster, resolveEdShiftCode } from './edRosterExcelImport';
 import { getShiftListDateRanges, parseShiftListRange, getShiftListStaffRoster } from './shiftListRosterExcelImport';
@@ -652,6 +652,42 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
         { dryRun, addUnnamedAsUnfilled, onCallChoices, keepOnCall, onProgress: (current, total) => setImportProgress({ current, total }) }
       );
       if (importError) throw importError;
+
+      // RFDS: upsert duty assignments derived from allocated segments so the
+      // "First On" duty list stays current. Derived from segments rather than
+      // rawShift so overflow rows (e.g. ADH day + THN night) are handled.
+      if (format === 'rfds' && !dryRun) {
+        const nameToId = new Map([...staffList, ...extraStaff].map(s => [s.name.trim().toLowerCase(), s.staff_id]));
+        const isoDate = (ddmmyyyy) => { const [d, m, y] = ddmmyyyy.split('/'); return `${y}-${m}-${d}`; };
+        const segDutyKey = (loc, section) => {
+          if (loc === 'Telehealth Day')   return 'day_telehealth';
+          if (loc === 'Telehealth Night') return 'night_telehealth';
+          if (loc === 'Day 1 Aircraft') {
+            if (section === 'Medical Officers') return 'day_mo';
+            if (section === 'Nursing')          return 'day_nurse';
+            if (section === 'Pilots')           return 'day_pilot';
+          }
+          if (loc === 'Night Aircraft') {
+            if (section === 'Medical Officers') return 'night_mo';
+            if (section === 'Nursing')          return 'night_nurse';
+            if (section === 'Pilots')           return 'night_pilot';
+          }
+          return null;
+        };
+        const dutyRows = [];
+        for (const person of people) {
+          const staff_id = nameToId.get(person.rawLabel.trim().toLowerCase());
+          if (!staff_id) continue;
+          for (const day of person.days) {
+            for (const seg of day.resolvedShift?.segments || []) {
+              const duty_type = segDutyKey(seg.location, person.section);
+              if (!duty_type) continue;
+              dutyRows.push({ department_id: departmentId, date: isoDate(day.date), duty_type, staff_id });
+            }
+          }
+        }
+        if (dutyRows.length) await upsertRfdsdutyAssignments(dutyRows);
+      }
 
       setResults(data);
       setDeletionSummary(nextDeletionSummary);
