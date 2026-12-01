@@ -153,11 +153,17 @@ function roleToLocation(roleHeader) {
 
 // ── Date parsing ──────────────────────────────────────────────────────────
 // Row 1 col C+ has "Week 49\n30/11/2026" or just "1/12/2026" etc.
+// IMPORTANT: strip whitespace AFTER splitting on newline, not before.
+// "Week 01\n4/01/2027" stripped of all whitespace becomes "Week014/01/2027",
+// and the regex then greedily matches "14/01/2027" (using the "1" from "01")
+// instead of the correct "04/01/2027". Splitting on the newline first avoids
+// the digit-merge.
 function parseHeaderDate(val) {
   if (!val) return null;
-  const s = String(val).replace(/\s/g, '');
-  // "Week49\n30/11/2026" or "30/11/2026" or "30/11/2026Week49"
-  const m = s.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  const s = String(val);
+  // If the cell has a newline (week header), the date is on the last line.
+  const datePart = s.includes('\n') ? s.split('\n').pop().trim() : s.trim();
+  const m = datePart.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
   if (!m) return null;
   return `${m[1].padStart(2,'0')}/${m[2].padStart(2,'0')}/${m[3]}`;
 }
