@@ -1389,7 +1389,18 @@ export default function StaffRosterView({ departmentId, staffId }) {
                     <p className="text-sm text-gray-500">{department?.roster_import_format === 'rfds' ? 'No First On roster set for this date.' : 'No on-call roster set for this date.'}</p>
                   ) : (
                     <div className="grid grid-cols-2 gap-3">
-                      {dutyTypes.map(dutyType => {
+                      {(department?.roster_import_format === 'rfds' ? (() => {
+                        // For RFDS, show only the duty types whose time window covers now.
+                        // Day duties: 06:00–18:00; Night duties: 18:00–06:00.
+                        const nowMins = new Date().getHours() * 60 + new Date().getMinutes();
+                        const inWindow = (st, et) => {
+                          if (!st || !et) return true;
+                          const s = parseInt(st) * 60 + parseInt(st.slice(3));
+                          const e = parseInt(et) * 60 + parseInt(et.slice(3));
+                          return s < e ? nowMins >= s && nowMins < e : nowMins >= s || nowMins < e;
+                        };
+                        return dutyTypes.filter(dt => inWindow(dt.start_time, dt.end_time));
+                      })() : dutyTypes).map(dutyType => {
                         const duty = todayOnCall.find(d => d.duty_type === dutyType.key);
                         const isYou = duty?.staff_id === staffId;
                         return (
