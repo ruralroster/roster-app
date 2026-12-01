@@ -59,7 +59,7 @@ export default function MySitesCalendar({ sites, staffName, staffId }) {
 
   // Rest between sites is checked across all of them, hidden or not.
   const problems = crossSiteProblems(rows).filter(p => p.second.date >= from);
-  const days = Array.from({ length: 14 }, (_, i) => addDays(from, i));
+  const days = Array.from({ length: span }, (_, i) => addDays(from, i));
 
   const exportAll = async () => {
     setExporting(true);
