@@ -74,6 +74,7 @@ import {
   DAY_STATE_STYLES,
 } from './availabilityUtils';
 import { buildAssignmentsIcs, getIcsExportFilename, downloadTextFile } from './icsExport';
+import { rowsForIcs } from './mySites';
 import { toLocalDateStr } from './dateUtils';
 import { NO_COFFEE, NO_MILK, COFFEE_TYPES, MILK_TYPES, milkIsFixedForCoffeeType, parseCoffeeOrder, composeCoffeeOrder, coffeeAttention } from './coffeeUtils';
 import { coffeeTextMessage, pickCoffeeTextVariant } from './coffeeText';
@@ -264,6 +265,22 @@ export default function StaffRosterView({ departmentId, staffId }) {
   // assignment in it, each independently checkable.
   const [weekView, setWeekView] = useState(() => { try { return localStorage.getItem('rstar-week-view') || 'list'; } catch { return 'list'; } });
   const setAndSaveWeekView = (v) => { try { localStorage.setItem('rstar-week-view', v); } catch {} setWeekView(v); };
+  const [selectedCalDate, setSelectedCalDate] = useState(null);
+  const [calColleagues, setCalColleagues] = useState([]);
+  const [loadingCalColleagues, setLoadingCalColleagues] = useState(false);
+  const [exportingAllSites, setExportingAllSites] = useState(false);
+  const exportAllSites = async () => {
+    setExportingAllSites(true);
+    const today = toLocalDateStr(new Date());
+    const endDate = new Date(); endDate.setDate(endDate.getDate() + 12 * 7);
+    const { data, error: rpcError } = await supabase.rpc('my_rostered_days', { p_from: today, p_to: toLocalDateStr(endDate), p_staff_id: staffId || null });
+    setExportingAllSites(false);
+    if (rpcError) { window.alert(`Couldn't export: ${rpcError.message}`); return; }
+    const events = rowsForIcs(data || []);
+    if (!events.length) { window.alert('Nothing rostered in the next 12 weeks to export.'); return; }
+    const name = (staffMember?.name || 'my').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    downloadTextFile(`${name}-all-sites-${today}.ics`, 'text/calendar;charset=utf-8', buildAssignmentsIcs(events));
+  };
   const [showExportModal, setShowExportModal] = useState(false);
   const [loadingExportWeeks, setLoadingExportWeeks] = useState(false);
   const [exportWeeks, setExportWeeks] = useState([]); // [{ weekStart: Date, label, selected }]
@@ -1872,6 +1889,10 @@ export default function StaffRosterView({ departmentId, staffId }) {
               {viewSwitch}
               <MySitesCalendar sites={mySites} staffName={staffMember?.name} staffId={staffId} />
               {starredSection}
+              <button onClick={exportAllSites} disabled={exportingAllSites} className="w-full flex items-center justify-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg text-sm font-medium">
+                {exportingAllSites ? <Loader size={16} className="animate-spin" /> : <Download size={16} />}
+                Export every site to my calendar (next 12 weeks)
+              </button>
             </div>
           </div>
         );
@@ -1944,6 +1965,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                 return (locName || '?').split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 3);
               };
               return (
+                <>
                 <div className="bg-white rounded-lg shadow-sm p-4">
                   <div className="grid grid-cols-7 gap-1 text-center">
                     {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => (
@@ -1952,9 +1974,23 @@ export default function StaffRosterView({ departmentId, staffId }) {
                     {calDays.map(date => {
                       const assignments = byDate.get(date) || [];
                       const isToday = date === todayStr;
+                      const isSelected = date === selectedCalDate;
                       const dayNum = new Date(`${date}T00:00:00`).getDate();
                       return (
-                        <div key={date} className="flex flex-col items-center gap-0.5 pb-2">
+                        <button
+                          key={date}
+                          onClick={async () => {
+                            const next = isSelected ? null : date;
+                            setSelectedCalDate(next);
+                            if (!next || !departmentId) return;
+                            setLoadingCalColleagues(true);
+                            const { data: deptData } = await getStaffAssignmentsForDate(departmentId, new Date(`${date}T00:00:00`));
+                            setLoadingCalColleagues(false);
+                            const myLocs = new Set((byDate.get(date) || []).map(a => a.location_id));
+                            setCalColleagues((deptData || []).filter(a => a.staff_id !== staffId && myLocs.has(a.location_id)));
+                          }}
+                          className={`flex flex-col items-center gap-0.5 pb-2 rounded-lg transition ${isSelected ? 'ring-2 ring-blue-400 bg-blue-50' : 'hover:bg-gray-50'}`}
+                        >
                           <div className={`w-7 h-7 flex items-center justify-center rounded-full text-xs font-semibold mb-0.5
                             ${isToday ? 'bg-blue-600 text-white' : 'text-gray-500'}`}>
                             {dayNum}
@@ -1969,11 +2005,51 @@ export default function StaffRosterView({ departmentId, staffId }) {
                               </div>
                             );
                           })}
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
                 </div>
+                {selectedCalDate && (() => {
+                  const selAssignments = (byDate.get(selectedCalDate) || []);
+                  return (
+                    <div className="bg-white rounded-lg shadow-sm p-4 mt-4">
+                      <div className="flex items-center justify-between mb-3">
+                        <p className="text-sm font-bold text-gray-900">
+                          {new Date(`${selectedCalDate}T00:00:00`).toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })}
+                        </p>
+                        <button onClick={() => setSelectedCalDate(null)} className="p-1 text-gray-400 hover:text-gray-700 rounded">
+                          <X size={16} />
+                        </button>
+                      </div>
+                      {selAssignments.length === 0 && <p className="text-sm text-gray-500">Nothing rostered.</p>}
+                      {selAssignments.map(a => {
+                        const locColleagues = calColleagues.filter(c => c.location_id === a.location_id);
+                        return (
+                          <div key={a.assignment_id} className="mb-4 last:mb-0">
+                            <div className="flex items-baseline gap-2 mb-1">
+                              <span className="text-sm font-semibold text-gray-900">{a.locations?.name}</span>
+                              {a.shifts?.start_time && <span className="text-xs text-gray-500">{a.shifts.start_time.slice(0,5)}–{a.shifts.end_time?.slice(0,5)}</span>}
+                            </div>
+                            {loadingCalColleagues ? (
+                              <Loader size={14} className="animate-spin text-gray-400 ml-2" />
+                            ) : locColleagues.length > 0 ? (
+                              <div className="ml-2 space-y-1">
+                                <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide">With you</p>
+                                {locColleagues.map(c => (
+                                  <p key={c.staff_id} className="text-sm text-gray-700">{c.staff?.name}{c.staff?.rank ? ` · ${c.staff.rank}` : ''}</p>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-xs text-gray-400 ml-2">Nobody else at this location.</p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+                </>
               );
             })() : weekAssignments.length === 0 ? (
               <div className="bg-white rounded-lg shadow-sm p-6 text-center">

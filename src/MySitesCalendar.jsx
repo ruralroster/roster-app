@@ -1,16 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, ChevronLeft, ChevronRight, Download, Loader, List, CalendarDays } from 'lucide-react';
+import { AlertCircle, ChevronLeft, ChevronRight, Loader, List, CalendarDays, X } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import { toLocalDateStr } from './dateUtils';
 import { getMondayOfWeek } from './payrollExport';
-import { buildAssignmentsIcs, downloadTextFile } from './icsExport';
-import { crossSiteProblems, rowsForIcs, siteHue } from './mySites';
+import { crossSiteProblems, siteHue } from './mySites';
 
 // The staff app's "All my sites" (Week tab): a fortnight of someone's
 // shifts, leave and on call at every Rstar site they're staff at, each in
 // its site's colour, with a warning for under 10 hours' rest between
-// sites, and a calendar export of all of it (my_rostered_days,
-// migrations/2026-11-21_multi_site.sql).
+// sites. Export button is rendered by the parent below the starred section.
 const hhmm = (t) => (t || '').slice(0, 5);
 const addDays = (dateStr, n) => {
   const d = new Date(`${dateStr}T00:00:00`);
@@ -18,11 +16,24 @@ const addDays = (dateStr, n) => {
   return toLocalDateStr(d);
 };
 const dayLabel = (dateStr) => new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
-const EXPORT_WEEKS = 12;
 
 const pillStyle = (name) => {
   const h = siteHue(name);
   return { background: `hsl(${h} 70% 94%)`, borderColor: `hsl(${h} 55% 60%)`, color: `hsl(${h} 60% 22%)` };
+};
+
+const shiftCode = (r) => {
+  const l = (r.location_name || '').toLowerCase();
+  if (l.includes('night aircraft')) return 'NA';
+  if (l.includes('day 1') || l.includes('day1')) return 'D1';
+  if (l.includes('day 2') || l.includes('day2')) return 'D2';
+  if (l.includes('telehealth night')) return 'TN';
+  if (l.includes('telehealth')) return 'TH';
+  const h = r.start_time ? parseInt(r.start_time) : -1;
+  if (h >= 18 || (h >= 0 && h < 6)) return 'N';
+  if (h >= 12) return 'PM';
+  if (h >= 6) return 'AM';
+  return (r.location_name || r.department_name || '?').split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 3);
 };
 
 export default function MySitesCalendar({ sites, staffName, staffId }) {
@@ -34,9 +45,11 @@ export default function MySitesCalendar({ sites, staffName, staffId }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [exporting, setExporting] = useState(false);
-  // Sites hidden by tapping their name (all shown to start with).
   const [hidden, setHidden] = useState(() => new Set());
+  const [selectedDate, setSelectedDate] = useState(null);
+  const [colleagues, setColleagues] = useState([]); // [{ shift: row, people: [{name, rank}] }]
+  const [loadingColleagues, setLoadingColleagues] = useState(false);
+
   const toggleSite = (id) => setHidden(prev => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -47,7 +60,6 @@ export default function MySitesCalendar({ sites, staffName, staffId }) {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    // A day before, for a night that runs into the first morning.
     supabase.rpc('my_rostered_days', { p_from: addDays(from, -1), p_to: to, p_staff_id: staffId || null }).then(({ data, error: rpcError }) => {
       if (cancelled) return;
       setError(rpcError ? rpcError.message : null);
@@ -57,27 +69,41 @@ export default function MySitesCalendar({ sites, staffName, staffId }) {
     return () => { cancelled = true; };
   }, [from, to, staffId]);
 
-  // Rest between sites is checked across all of them, hidden or not.
+  // Fetch colleagues for the selected date
+  useEffect(() => {
+    if (!selectedDate || !staffId) { setColleagues([]); return; }
+    const dayShifts = shownRows(rows).filter(r => r.date === selectedDate && r.kind === 'shift');
+    if (!dayShifts.length) { setColleagues([]); return; }
+    setLoadingColleagues(true);
+    Promise.all(dayShifts.map(shift =>
+      supabase
+        .from('staff_assignments')
+        .select('staff_id, staff(name, rank), locations(name), shifts(start_time, end_time)')
+        .eq('department_id', shift.department_id)
+        .eq('date', selectedDate)
+        .neq('staff_id', staffId)
+    )).then(results => {
+      setLoadingColleagues(false);
+      setColleagues(dayShifts.map((shift, i) => ({
+        shift,
+        people: (results[i].data || []).filter(a => a.locations?.name === shift.location_name),
+      })));
+    });
+  }, [selectedDate, rows, staffId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const problems = crossSiteProblems(rows).filter(p => p.second.date >= from);
   const days = Array.from({ length: span }, (_, i) => addDays(from, i));
+  const todayStr = toLocalDateStr(new Date());
 
-  const exportAll = async () => {
-    setExporting(true);
-    const today = toLocalDateStr(new Date());
-    const { data, error: rpcError } = await supabase.rpc('my_rostered_days', { p_from: today, p_to: addDays(today, EXPORT_WEEKS * 7), p_staff_id: staffId || null });
-    setExporting(false);
-    if (rpcError) { window.alert(`Couldn't export: ${rpcError.message}`); return; }
-    const events = rowsForIcs(shownRows(data || []));
-    if (!events.length) { window.alert('Nothing rostered in the next 12 weeks to export.'); return; }
-    const name = (staffName || 'my').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    downloadTextFile(`${name}-all-sites-${today}.ics`, 'text/calendar;charset=utf-8', buildAssignmentsIcs(events));
+  const handleDayClick = (date) => {
+    setSelectedDate(prev => prev === date ? null : date);
   };
 
   return (
     <div className="space-y-4">
       <div className="bg-white rounded-lg shadow-sm p-4 flex items-center justify-between gap-2">
         <div>
-          <h2 className="text-lg font-bold text-gray-900">{view === 'calendar' ? `Week of ${dayLabel(from)}` : `${dayLabel(from)} – ${dayLabel(to)}`}</h2>
+          <h2 className="text-lg font-bold text-gray-900">{view === 'calendar' ? `${dayLabel(from)} – ${dayLabel(addDays(from, span - 1))}` : `${dayLabel(from)} – ${dayLabel(to)}`}</h2>
           <div className="flex flex-wrap gap-1 mt-1">
             {sites.map(s => {
               const off = hidden.has(s.department_id);
@@ -101,15 +127,10 @@ export default function MySitesCalendar({ sites, staffName, staffId }) {
             <button onClick={() => setAndSaveView('list')} aria-pressed={view === 'list'} title="List view" className={`p-1.5 ${view === 'list' ? 'bg-gray-100 text-gray-900' : 'text-gray-400 hover:text-gray-700'}`}><List size={16} /></button>
             <button onClick={() => setAndSaveView('calendar')} aria-pressed={view === 'calendar'} title="Calendar view" className={`p-1.5 ${view === 'calendar' ? 'bg-gray-100 text-gray-900' : 'text-gray-400 hover:text-gray-700'}`}><CalendarDays size={16} /></button>
           </div>
-          <button onClick={() => setFrom(addDays(from, -span))} className="p-2 hover:bg-gray-100 rounded-lg" aria-label="Previous"><ChevronLeft size={22} /></button>
-          <button onClick={() => setFrom(addDays(from, span))} className="p-2 hover:bg-gray-100 rounded-lg" aria-label="Next"><ChevronRight size={22} /></button>
+          <button onClick={() => { setFrom(addDays(from, -span)); setSelectedDate(null); }} className="p-2 hover:bg-gray-100 rounded-lg" aria-label="Previous"><ChevronLeft size={22} /></button>
+          <button onClick={() => { setFrom(addDays(from, span)); setSelectedDate(null); }} className="p-2 hover:bg-gray-100 rounded-lg" aria-label="Next"><ChevronRight size={22} /></button>
         </div>
       </div>
-
-      <button onClick={exportAll} disabled={exporting} className="w-full flex items-center justify-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg text-sm font-medium">
-        {exporting ? <Loader size={16} className="animate-spin" /> : <Download size={16} />}
-        Export {hidden.size ? 'these sites' : 'every site'} to my calendar (next 12 weeks)
-      </button>
 
       {error && (
         <div className="p-3 bg-red-50 border border-red-200 rounded-lg flex gap-2 text-sm text-red-800"><AlertCircle size={16} className="flex-shrink-0 mt-0.5" />{error}</div>
@@ -136,25 +157,17 @@ export default function MySitesCalendar({ sites, staffName, staffId }) {
             ))}
             {days.map(date => {
               const items = shownRows(rows).filter(r => r.date === date);
-              const isToday = date === toLocalDateStr(new Date());
+              const isToday = date === todayStr;
+              const isSelected = date === selectedDate;
               const dayNum = new Date(`${date}T00:00:00`).getDate();
               const shifts = items.filter(r => r.kind === 'shift');
               const hasLeave = items.some(r => r.kind === 'leave');
-              const shiftCode = (r) => {
-                const l = (r.location_name || '').toLowerCase();
-                if (l.includes('night aircraft')) return 'NA';
-                if (l.includes('day 1') || l.includes('day1')) return 'D1';
-                if (l.includes('day 2') || l.includes('day2')) return 'D2';
-                if (l.includes('telehealth night')) return 'TN';
-                if (l.includes('telehealth')) return 'TH';
-                const h = r.start_time ? parseInt(r.start_time) : -1;
-                if (h >= 18 || (h >= 0 && h < 6)) return 'N';
-                if (h >= 12) return 'PM';
-                if (h >= 6) return 'AM';
-                return (r.location_name || r.department_name || '?').split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 3);
-              };
               return (
-                <div key={date} className="flex flex-col items-center gap-0.5 pb-2">
+                <button
+                  key={date}
+                  onClick={() => handleDayClick(date)}
+                  className={`flex flex-col items-center gap-0.5 pb-2 rounded-lg transition ${isSelected ? 'ring-2 ring-blue-400 bg-blue-50' : 'hover:bg-gray-50'}`}
+                >
                   <div className={`w-7 h-7 flex items-center justify-center rounded-full text-xs font-semibold mb-0.5
                     ${isToday ? 'bg-blue-600 text-white' : 'text-gray-500'}`}>
                     {dayNum}
@@ -165,7 +178,7 @@ export default function MySitesCalendar({ sites, staffName, staffId }) {
                     </div>
                   ))}
                   {hasLeave && <div className="w-full text-[9px] font-bold text-center px-1 py-0.5 rounded bg-orange-100 text-orange-700">LV</div>}
-                </div>
+                </button>
               );
             })}
           </div>
@@ -174,8 +187,13 @@ export default function MySitesCalendar({ sites, staffName, staffId }) {
         <div className="bg-white rounded-lg shadow-sm divide-y divide-gray-100">
           {days.map(date => {
             const items = shownRows(rows).filter(r => r.date === date);
+            const isSelected = date === selectedDate;
             return (
-              <div key={date} className="p-3 flex gap-3">
+              <button
+                key={date}
+                onClick={() => handleDayClick(date)}
+                className={`w-full p-3 flex gap-3 text-left transition ${isSelected ? 'bg-blue-50' : 'hover:bg-gray-50'}`}
+              >
                 <p className="w-24 flex-shrink-0 text-sm font-semibold text-gray-700">{dayLabel(date)}</p>
                 <div className="flex-1 space-y-1">
                   {items.length === 0 && <p className="text-sm text-gray-400">—</p>}
@@ -190,11 +208,53 @@ export default function MySitesCalendar({ sites, staffName, staffId }) {
                     </div>
                   ))}
                 </div>
-              </div>
+              </button>
             );
           })}
         </div>
       )}
+
+      {/* Detail panel for selected day */}
+      {selectedDate && (() => {
+        const dayShifts = shownRows(rows).filter(r => r.date === selectedDate && r.kind === 'shift');
+        const dayLeave = shownRows(rows).filter(r => r.date === selectedDate && r.kind === 'leave');
+        return (
+          <div className="bg-white rounded-lg shadow-sm p-4">
+            <div className="flex items-center justify-between mb-3">
+              <p className="text-sm font-bold text-gray-900">
+                {new Date(`${selectedDate}T00:00:00`).toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })}
+              </p>
+              <button onClick={() => setSelectedDate(null)} className="p-1 text-gray-400 hover:text-gray-700 rounded">
+                <X size={16} />
+              </button>
+            </div>
+            {dayLeave.map(r => (
+              <p key={r.ref_id} className="text-sm text-orange-700 mb-2">Leave · {r.leave_code}</p>
+            ))}
+            {dayShifts.length === 0 && dayLeave.length === 0 && <p className="text-sm text-gray-500">Nothing rostered.</p>}
+            {loadingColleagues && <div className="flex justify-center py-2"><Loader size={16} className="animate-spin text-gray-400" /></div>}
+            {!loadingColleagues && colleagues.map(({ shift, people }) => (
+              <div key={shift.ref_id} className="mb-4 last:mb-0">
+                <div className="flex items-baseline gap-2 mb-1">
+                  <span className="text-sm font-semibold text-gray-900">{shift.department_name}</span>
+                  {shift.location_name && <span className="text-sm text-gray-600">· {shift.location_name}</span>}
+                  {shift.start_time && <span className="text-xs text-gray-500">{hhmm(shift.start_time)}–{hhmm(shift.end_time)}</span>}
+                </div>
+                {people.length > 0 ? (
+                  <div className="space-y-1 ml-2">
+                    <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide">With you</p>
+                    {people.map(c => (
+                      <p key={c.staff_id} className="text-sm text-gray-700">{c.staff?.name}{c.staff?.rank ? ` · ${c.staff.rank}` : ''}</p>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-gray-400 ml-2">Nobody else at this location.</p>
+                )}
+              </div>
+            ))}
+          </div>
+        );
+      })()}
     </div>
   );
 }
