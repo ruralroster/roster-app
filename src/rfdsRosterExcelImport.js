@@ -367,7 +367,17 @@ export function getRfdsAllPeople(buffer, baseName, { nurseRank = 'Flight Nurse' 
     }[p.section] || 'Medical Officer';
 
     // Classify MOs by their actual codes so the import tab can pre-sort them.
-    const dayCodes = p.days.map(d => d.rawShift).filter(Boolean);
+    // Include overflow segment locations (e.g. THN on a day whose main row is ADH)
+    // so that telehealth-night-only MOs are classified as 'aero', not 'other'.
+    const segmentCodes = p.days.flatMap(d =>
+      (d.resolvedShift?.segments || []).map(s =>
+        s.location === 'Telehealth Night' ? 'THN'
+        : s.location === 'Telehealth Day' ? 'THD'
+        : s.location?.includes('Aircraft') ? 'D1'
+        : null
+      ).filter(Boolean)
+    );
+    const dayCodes = [...p.days.map(d => d.rawShift).filter(Boolean), ...segmentCodes];
     const stream = p.section === 'Medical Officers' ? classifyDoctor(dayCodes) : 'aero';
 
     return { rawLabel: p.rawLabel, name, section: p.section, rank, fte: 1.0, stream };
