@@ -1407,15 +1407,22 @@ export default function StaffRosterView({ departmentId, staffId }) {
                       if (!FLIGHT_LOCS.includes(loc)) continue;
                       (byLoc[loc] = byLoc[loc] || []).push(a);
                     }
+                    const todayStr = toLocalDateStr(new Date());
                     const nowMins = new Date().getHours() * 60 + new Date().getMinutes();
-                    const shiftActive = (st, et) => {
-                      if (!st || !et) return false; // RFDS flights always have times; unknown = not active
+                    const shiftActive = (st, et, assignDate) => {
+                      if (!st || !et) return false;
                       const s = parseInt(st) * 60 + parseInt(st.slice(3));
                       const e = parseInt(et) * 60 + parseInt(et.slice(3));
-                      return s < e ? nowMins >= s && nowMins < e : nowMins >= s || nowMins < e;
+                      if (s < e) return nowMins >= s && nowMins < e;
+                      // Overnight (e.g. 18:00–06:00): two halves live on different calendar dates.
+                      // Evening half (nowMins >= s): only today's assignment has started.
+                      // Morning half (nowMins < e): only yesterday's assignment is still running.
+                      return nowMins >= s
+                        ? assignDate === todayStr
+                        : assignDate < todayStr;
                     };
                     const activeLocs = FLIGHT_LOCS.filter(l =>
-                      byLoc[l]?.some(a => shiftActive(a.shifts?.start_time?.slice(0,5), a.shifts?.end_time?.slice(0,5)))
+                      byLoc[l]?.some(a => shiftActive(a.shifts?.start_time?.slice(0,5), a.shifts?.end_time?.slice(0,5), a.date))
                     );
                     if (!activeLocs.length) return <p className="text-sm text-gray-500">No flights rostered for this date.</p>;
                     return (
@@ -1424,7 +1431,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                           <div key={locName}>
                             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">{locName}</p>
                             <div className="grid grid-cols-2 gap-2">
-                              {byLoc[locName].map(a => {
+                              {byLoc[locName].filter(a => shiftActive(a.shifts?.start_time?.slice(0,5), a.shifts?.end_time?.slice(0,5), a.date)).map(a => {
                                 const role = activityNameFor(a);
                                 const isYou = a.staff_id === staffId;
                                 return (
