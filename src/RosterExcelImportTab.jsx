@@ -674,7 +674,11 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
           }
           return null;
         };
-        const dutyRows = [];
+        // Build duty rows, keeping only the first crew member per (date, duty_type).
+        // When two pilots share D1 on the same day (e.g. one on overflow), PostgreSQL's
+        // ON CONFLICT DO UPDATE would throw "command cannot affect row a second time"
+        // if both rows reach the DB in the same batch, silently killing all assignments.
+        const dutyMap = new Map();
         for (const person of people) {
           const staff_id = nameToId.get(person.rawLabel.trim().toLowerCase());
           if (!staff_id) continue;
@@ -682,11 +686,16 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
             for (const seg of day.resolvedShift?.segments || []) {
               const duty_type = segDutyKey(seg.location, person.section);
               if (!duty_type) continue;
-              dutyRows.push({ department_id: departmentId, date: isoDate(day.date), duty_type, staff_id });
+              const key = `${isoDate(day.date)}|${duty_type}`;
+              if (!dutyMap.has(key)) dutyMap.set(key, { department_id: departmentId, date: isoDate(day.date), duty_type, staff_id });
             }
           }
         }
-        if (dutyRows.length) await upsertRfdsdutyAssignments(dutyRows);
+        const dutyRows = [...dutyMap.values()];
+        if (dutyRows.length) {
+          const { error: dutyError } = await upsertRfdsdutyAssignments(dutyRows);
+          if (dutyError) console.error('Duty assignment upsert failed:', dutyError);
+        }
       }
 
       setResults(data);
