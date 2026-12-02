@@ -7183,7 +7183,16 @@ export async function inviteStaff(departmentId, name, emailRaw, rank, role, staf
   const email = (emailRaw || '').trim().toLowerCase();
 
   try {
+    // Explicitly pass the current access token so the Edge Function always
+    // gets a valid JWT. supabase-js's automatic header works most of the
+    // time, but an expired or missing session produces "Not authenticated"
+    // from the function rather than a clear error here.
+    const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError || !session?.access_token) {
+      throw new Error('Your session has expired — please refresh the page and log in again, then retry.');
+    }
     const { data, error } = await supabase.functions.invoke('invite-staff', {
+      headers: { Authorization: `Bearer ${session.access_token}` },
       body: {
         departmentId,
         name,

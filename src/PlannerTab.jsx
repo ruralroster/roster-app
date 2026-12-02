@@ -1297,7 +1297,9 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
           </div>
         </div>
         )}
-        <div className="flex rounded-lg border border-gray-300 overflow-hidden text-sm font-semibold">
+      </div>
+      <div className="sticky top-0 z-20 flex justify-center py-2 bg-gray-100">
+        <div className="flex rounded-lg border border-gray-300 overflow-hidden text-sm font-semibold shadow-sm">
           <button onClick={() => { setMode('layout'); clearSuggest(); }} className={`px-4 py-2 ${mode === 'layout' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700'}`}>
             1 · Lay out jobs
           </button>
