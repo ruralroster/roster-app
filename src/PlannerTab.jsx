@@ -1605,12 +1605,16 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
               <input type="checkbox" checked={seniorsInJunior} onChange={(e) => setSeniorsInJunior(e.target.checked)} className="w-3.5 h-3.5 accent-blue-600" />
               Seniors in junior places
             </label>
-            {rankRows.length > 2 && (
-              <select value={staffFilter} onChange={(e) => setStaffFilter(e.target.value)} className="px-2 py-1 border border-gray-300 rounded text-xs" aria-label="Rank">
-                <option value="all">Any rank</option>
-                {rankRows.map(r => <option key={r.rule_id} value={r.rank}>{r.rank}</option>)}
-              </select>
-            )}
+            {rankRows.length > 1 && rankRows.map(r => (
+              <button
+                key={r.rule_id}
+                onClick={() => setStaffFilter(f => f === r.rank ? 'all' : r.rank)}
+                aria-pressed={staffFilter === r.rank}
+                className={`px-2.5 py-1 rounded-full border text-xs font-medium transition ${staffFilter === r.rank ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-700 border-gray-300 hover:border-gray-500'}`}
+              >
+                {r.rank}
+              </button>
+            ))}
             <p className="text-xs text-gray-600">
               {selectedStaff
                 ? <>Booking <span className="font-semibold text-gray-900">{selectedStaff.name}</span> — green places are theirs to take; 1 is the fairest job for them. Once their FTE's hours for a pay fortnight are booked ({FULL_TIME_HOURS_PER_WEEK} h a week full time), that fortnight's places stay grey. Tap their name again to stop.</>
