@@ -1235,7 +1235,7 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
     .map(x => x.s);
 
   return (
-    <div className={`p-4 ${mode === 'fill' ? 'pb-72' : 'pb-24'}`}>
+    <div className={`p-4 pr-28 ${mode === 'fill' ? 'pb-72' : 'pb-24'}`}>
       {/* Header: dates, weeks shown, step */}
       <div className="bg-white rounded-lg shadow-sm p-4 mb-4 flex flex-wrap items-center justify-between gap-3">
         {singleDay ? (
@@ -1298,15 +1298,14 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
         </div>
         )}
       </div>
-      <div className="sticky top-0 z-20 flex justify-center py-2 bg-gray-100">
-        <div className="flex rounded-lg border border-gray-300 overflow-hidden text-sm font-semibold shadow-sm">
-          <button onClick={() => { setMode('layout'); clearSuggest(); }} className={`px-4 py-2 ${mode === 'layout' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700'}`}>
-            1 · Lay out jobs
-          </button>
-          <button onClick={() => setMode('fill')} className={`px-4 py-2 ${mode === 'fill' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700'}`}>
-            2 · Fill places
-          </button>
-        </div>
+      <div className="fixed right-3 top-20 z-30 flex flex-col rounded-lg border border-gray-300 overflow-hidden text-sm font-semibold shadow-md">
+        <button onClick={() => { setMode('layout'); clearSuggest(); }} className={`px-3 py-2.5 text-left ${mode === 'layout' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'}`}>
+          1 · Lay out jobs
+        </button>
+        <div className="border-t border-gray-300" />
+        <button onClick={() => setMode('fill')} className={`px-3 py-2.5 text-left ${mode === 'fill' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'}`}>
+          2 · Fill places
+        </button>
       </div>
 
       {error && (
