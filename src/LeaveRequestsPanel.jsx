@@ -1,0 +1,538 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { AlertCircle, ChevronLeft, ChevronRight, Loader, X } from 'lucide-react';
+import {
+  getDepartmentLeaveRequests,
+  getDepartmentLeaveDays,
+  getLeaveCounts,
+  decideLeaveRequest,
+  getStaffBookingsInRange,
+  deleteStaffAssignment,
+  getLeaveRequestsEmail,
+  saveLeaveRequestsEmail,
+} from './supabaseClient';
+import LeaveCalendar from './LeaveCalendar';
+import {
+  assessLeaveRequest,
+  leaveCalendarWindow,
+  daysBetween,
+  formatLeaveRange,
+  LEAVE_STATUS_STYLES,
+  addDays,
+  dateRange,
+  mondayOf,
+  monthGridRange,
+  buildLeaveCalendar,
+  RANK_DAY_STYLES,
+} from './leavePlanning';
+import { leaveBlockHoursPerDay } from './fteFortnight';
+
+const fmtDay = (s) => new Date(`${s}T00:00:00`).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
+const todayStr = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const isWeekend = (s) => { const dow = new Date(`${s}T00:00:00`).getDay(); return dow === 0 || dow === 6; };
+
+const GRID_DAYS = 42; // six weeks
+const VIEWS = [
+  { key: 'grid', label: 'Staff × days' },
+  { key: 'month', label: 'Month' },
+  { key: 'list', label: 'List' },
+];
+const VIEW_STORAGE_KEY = 'rstar.leaveView';
+
+// Settings > Staff & Contacts > Leave Requests (officer), three ways:
+//   Staff × days - a row per person grouped by rank, six weeks across, with
+//                  an "Away" row per rank shaded at / over its maximum.
+//   Month        - a month calendar listing who's away each day.
+//   List         - the requests waiting, one card each.
+// Approved leave is solid purple, requests waiting are dashed; tapping a
+// request opens its card (who else is away, shifts they're booked on,
+// Approve / Decline). Approving writes the days as leave
+// (decide_leave_request), so they can't be rostered, and offers to take the
+// person off shifts they're already on. The person is emailed either way.
+export default function LeaveRequestsPanel({ departmentId, staff = [], staffRanks = [], leaveTypes = [], onChanged }) {
+  const [view, setView] = useState(() => localStorage.getItem(VIEW_STORAGE_KEY) || 'grid');
+  const [requests, setRequests] = useState([]);
+  const [leaveDays, setLeaveDays] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [email, setEmail] = useState('');
+  const [emailState, setEmailState] = useState(null);
+  const [showEmail, setShowEmail] = useState(false);
+  const [showDecided, setShowDecided] = useState(false);
+  const [gridStart, setGridStart] = useState(() => mondayOf(todayStr()));
+  const [monthCursor, setMonthCursor] = useState(() => todayStr());
+  const [openRequestId, setOpenRequestId] = useState(null);
+  const [openLeave, setOpenLeave] = useState(null); // { staff, date }
+
+  const range = useMemo(() => {
+    if (view === 'month') { const m = monthGridRange(monthCursor); return { from: m.from, to: m.to }; }
+    return { from: gridStart, to: addDays(gridStart, GRID_DAYS - 1) };
+  }, [view, gridStart, monthCursor]);
+
+  const chooseView = (v) => { setView(v); localStorage.setItem(VIEW_STORAGE_KEY, v); };
+
+  const loadRequests = useCallback(async () => {
+    const [reqRes, emailRes] = await Promise.all([getDepartmentLeaveRequests(departmentId), getLeaveRequestsEmail(departmentId)]);
+    if (reqRes.error) { setError(`Couldn't load leave requests: ${reqRes.error.message}`); return; }
+    setRequests(reqRes.data);
+    setEmail(emailRes.data || '');
+  }, [departmentId]);
+
+  const loadLeaveDays = useCallback(async () => {
+    if (view === 'list') return;
+    const { data, error: daysError } = await getDepartmentLeaveDays(departmentId, range.from, range.to);
+    if (daysError) { setError(`Couldn't load leave: ${daysError.message}`); return; }
+    setLeaveDays(data);
+  }, [departmentId, view, range.from, range.to]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    Promise.all([loadRequests(), loadLeaveDays()]).then(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [loadRequests, loadLeaveDays]);
+
+  const afterDecision = async () => {
+    setOpenRequestId(null);
+    await Promise.all([loadRequests(), loadLeaveDays()]);
+    onChanged?.();
+  };
+
+  const saveEmail = async () => {
+    setEmailState('saving');
+    const { error: saveError } = await saveLeaveRequestsEmail(departmentId, email);
+    setEmailState(saveError ? saveError.message : 'saved');
+  };
+
+  const pending = requests.filter(r => r.status === 'pending');
+  const decided = requests.filter(r => r.status !== 'pending').sort((a, b) => (b.decided_at || b.created_at).localeCompare(a.decided_at || a.created_at));
+  const days = useMemo(() => dateRange(range.from, range.to), [range.from, range.to]);
+  const calendar = useMemo(
+    () => buildLeaveCalendar({ staff, leaveDays, requests, leaveTypes, ranks: staffRanks, days }),
+    [staff, leaveDays, requests, leaveTypes, staffRanks, days],
+  );
+  const openRequest = requests.find(r => r.leave_request_id === openRequestId);
+  const typeName = (id) => leaveTypes.find(t => t.leave_type_id === id)?.name || 'Leave';
+
+  const onCellClick = (person, date) => {
+    const c = calendar.cells[person.staff_id]?.[date];
+    if (c?.pending) setOpenRequestId(c.pending.requestId);
+    else if (c?.approved) setOpenLeave({ person, date });
+  };
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden">
+          {VIEWS.map(v => (
+            <button
+              key={v.key}
+              onClick={() => chooseView(v.key)}
+              className={`px-3 py-1.5 text-sm font-semibold ${view === v.key ? 'bg-violet-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'}`}
+            >
+              {v.label}
+            </button>
+          ))}
+        </div>
+        <button onClick={() => setShowEmail(v => !v)} className="text-xs font-semibold text-blue-700 hover:underline">
+          {showEmail ? 'Hide' : 'Where requests are emailed'}
+        </button>
+      </div>
+
+      {showEmail && (
+        <div className="mb-4 p-3 bg-violet-50 border border-violet-200 rounded-lg text-sm">
+          <label className="block text-xs font-semibold text-violet-900 uppercase mb-1">Leave requests go to</label>
+          <div className="flex gap-2">
+            <input type="email" value={email} onChange={e => { setEmail(e.target.value); setEmailState(null); }} placeholder="rostering@health.qld.gov.au" className="flex-1 px-3 py-2 border border-gray-300 rounded-lg" />
+            <button onClick={saveEmail} disabled={emailState === 'saving'} className="px-3 py-2 bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white rounded-lg font-medium">Save</button>
+          </div>
+          <p className="text-xs text-gray-600 mt-1">
+            {emailState === 'saved' ? 'Saved. ' : emailState && emailState !== 'saving' ? `Couldn't save: ${emailState}. ` : ''}
+            Each new request is emailed here, with a link back to this screen. Left blank, every officer in the department gets it. Set how many of each rank can be away in Ranks, and which leave types count in Leave Types.
+          </p>
+        </div>
+      )}
+
+      {error && (
+        <div className="mb-4 p-3 bg-red-50 border border-red-300 rounded-lg flex gap-2 items-start">
+          <AlertCircle size={18} className="text-red-600 flex-shrink-0 mt-0.5" />
+          <p className="text-sm text-red-700">{error}</p>
+        </div>
+      )}
+
+      {pending.length > 0 && view !== 'list' && (
+        <div className="mb-3 p-2 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-900 flex flex-wrap gap-x-3 gap-y-1 items-center">
+          <span className="font-semibold">{pending.length} waiting:</span>
+          {pending.map(r => (
+            <button key={r.leave_request_id} onClick={() => setOpenRequestId(r.leave_request_id)} className="underline hover:no-underline">
+              {r.staff?.name} {fmtDay(r.start_date)}{r.end_date !== r.start_date ? `–${fmtDay(r.end_date)}` : ''}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {loading ? (
+        <p className="text-sm text-gray-500 flex items-center gap-2"><Loader size={14} className="animate-spin" /> Loading…</p>
+      ) : view === 'grid' ? (
+        <LeaveGrid
+          days={days}
+          calendar={calendar}
+          onCellClick={onCellClick}
+          onPrev={() => setGridStart(addDays(gridStart, -28))}
+          onNext={() => setGridStart(addDays(gridStart, 28))}
+          onToday={() => setGridStart(mondayOf(todayStr()))}
+        />
+      ) : view === 'month' ? (
+        <LeaveMonth
+          month={monthGridRange(monthCursor).month}
+          days={days}
+          calendar={calendar}
+          onCellClick={onCellClick}
+          onPrev={() => setMonthCursor(addDays(`${monthGridRange(monthCursor).month}-01`, -1))}
+          onNext={() => setMonthCursor(addDays(`${monthGridRange(monthCursor).month}-01`, 32))}
+          onToday={() => setMonthCursor(todayStr())}
+        />
+      ) : (
+        <>
+          <h3 className="text-sm font-bold text-gray-900 mb-2">Waiting for a decision ({pending.length})</h3>
+          {pending.length === 0 && <p className="text-sm text-gray-500 mb-4">Nothing waiting.</p>}
+          <div className="space-y-3 mb-6">
+            {pending.map(r => (
+              <PendingRequest key={r.leave_request_id} request={r} departmentId={departmentId} onDone={afterDecision} />
+            ))}
+          </div>
+
+          <button onClick={() => setShowDecided(v => !v)} className="text-sm font-semibold text-blue-700 hover:underline">
+            {showDecided ? 'Hide' : 'Show'} recent decisions ({decided.length})
+          </button>
+          {showDecided && (
+            <div className="space-y-2 mt-2">
+              {decided.map(r => {
+                const st = LEAVE_STATUS_STYLES[r.status];
+                return (
+                  <div key={r.leave_request_id} className="p-2 border border-gray-200 rounded-lg flex items-center justify-between gap-2 text-sm">
+                    <span>{r.staff?.name} · {r.leave_types?.code || 'Leave'} · {formatLeaveRange(r.start_date, r.end_date)}</span>
+                    <span className={`text-xs font-semibold px-2 py-0.5 rounded-full whitespace-nowrap ${st.classes}`}>{st.label}</span>
+                  </div>
+                );
+              })}
+              <p className="text-xs text-gray-500">To change approved leave, use Staff and Availability → Review leave.</p>
+            </div>
+          )}
+        </>
+      )}
+
+      {view !== 'list' && !loading && (
+        <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3 text-xs text-gray-600">
+          <span className="flex items-center gap-1"><span className="inline-block w-4 h-3 rounded-sm bg-violet-500" /> Approved leave</span>
+          <span className="flex items-center gap-1"><span className="inline-block w-4 h-3 rounded-sm bg-violet-100 border border-dashed border-violet-500" /> Waiting: tap to approve or decline</span>
+          <span className="flex items-center gap-1"><span className={`inline-block w-4 h-3 rounded-sm ${RANK_DAY_STYLES.full.classes}`} /> Rank at its maximum</span>
+          <span className="flex items-center gap-1"><span className={`inline-block w-4 h-3 rounded-sm ${RANK_DAY_STYLES.over.classes}`} /> Over the maximum</span>
+          <span>Only leave types that count towards the maximum are counted.</span>
+        </div>
+      )}
+
+      {openRequest && (
+        <Modal onClose={() => setOpenRequestId(null)}>
+          {openRequest.status === 'pending'
+            ? <PendingRequest request={openRequest} departmentId={departmentId} onDone={afterDecision} />
+            : <p className="text-sm">This request is {openRequest.status}.</p>}
+        </Modal>
+      )}
+
+      {openLeave && (() => {
+        const { person, date } = openLeave;
+        const runs = calendar.cells[person.staff_id] || {};
+        const typeId = runs[date]?.approved?.leaveTypeId;
+        let start = date;
+        while (runs[addDays(start, -1)]?.approved?.leaveTypeId === typeId) start = addDays(start, -1);
+        let end = date;
+        while (runs[addDays(end, 1)]?.approved?.leaveTypeId === typeId) end = addDays(end, 1);
+        const atEdge = start === range.from || end === range.to;
+        return (
+          <Modal onClose={() => setOpenLeave(null)}>
+            <p className="font-semibold text-gray-900">{person.name} <span className="text-sm font-normal text-gray-500">{person.rank}</span></p>
+            <p className="text-sm text-gray-800 mt-1">{typeName(typeId)} · {formatLeaveRange(start, end)}{atEdge ? ' (may run on beyond what\'s shown)' : ''}</p>
+            <p className="text-xs text-gray-500 mt-3">Approved leave. To change or remove it, use Staff and Availability → Review leave.</p>
+          </Modal>
+        );
+      })()}
+    </div>
+  );
+}
+
+function Modal({ children, onClose }) {
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50" onClick={onClose}>
+      <div className="bg-white rounded-lg shadow-lg w-full max-w-xl max-h-[90vh] overflow-y-auto p-4 relative" onClick={e => e.stopPropagation()}>
+        <button onClick={onClose} className="absolute top-2 right-2 p-1 text-gray-500 hover:text-gray-800" aria-label="Close"><X size={18} /></button>
+        <div className="pr-6">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function NavBar({ label, onPrev, onNext, onToday }) {
+  return (
+    <div className="flex items-center justify-between mb-2">
+      <button onClick={onPrev} className="p-1.5 hover:bg-gray-100 rounded-lg" aria-label="Earlier"><ChevronLeft size={18} /></button>
+      <div className="flex items-center gap-3">
+        <p className="text-sm font-semibold text-gray-800">{label}</p>
+        <button onClick={onToday} className="text-xs font-semibold text-blue-700 hover:underline">Today</button>
+      </div>
+      <button onClick={onNext} className="p-1.5 hover:bg-gray-100 rounded-lg" aria-label="Later"><ChevronRight size={18} /></button>
+    </div>
+  );
+}
+
+// One cell's look: approved solid purple, waiting dashed (approved wins if
+// both, with a dot for the request). The code shows on the first day of a run.
+function leaveCellLook(c, prev) {
+  if (c?.approved) {
+    const first = prev?.approved?.leaveTypeId !== c.approved.leaveTypeId;
+    return { classes: 'bg-violet-500 text-white', text: first ? c.approved.code : '', dot: !!c.pending };
+  }
+  if (c?.pending) {
+    const first = prev?.pending?.requestId !== c.pending.requestId;
+    return { classes: 'bg-violet-100 text-violet-900 border border-dashed border-violet-500', text: first ? c.pending.code : '', dot: false };
+  }
+  return null;
+}
+
+function LeaveGrid({ days, calendar, onCellClick, onPrev, onNext, onToday }) {
+  const today = todayStr();
+  const { groups, cells, rankDays } = calendar;
+  if (groups.length === 0) return <p className="text-sm text-gray-500">No staff to show.</p>;
+  return (
+    <div>
+      <NavBar label={formatLeaveRange(days[0], days[days.length - 1])} onPrev={onPrev} onNext={onNext} onToday={onToday} />
+      <div className="overflow-x-auto border border-gray-200 rounded-lg">
+        <table className="border-collapse text-[11px]">
+          <thead>
+            <tr>
+              <th className="sticky left-0 z-10 bg-white min-w-[8rem]" />
+              {days.map((d, i) => (
+                <th key={d} className={`px-0 pt-1 font-semibold text-gray-500 text-left ${isWeekend(d) ? 'bg-gray-50' : ''}`}>
+                  {(i === 0 || d.endsWith('-01')) ? new Date(`${d}T00:00:00`).toLocaleDateString('en-AU', { month: 'short' }) : ''}
+                </th>
+              ))}
+            </tr>
+            <tr className="border-b border-gray-200">
+              <th className="sticky left-0 z-10 bg-white" />
+              {days.map(d => {
+                const date = new Date(`${d}T00:00:00`);
+                return (
+                  <th key={d} className={`w-7 min-w-[1.75rem] px-0 pb-1 text-center font-normal ${isWeekend(d) ? 'bg-gray-50' : ''} ${d === today ? 'text-blue-700 font-bold' : 'text-gray-600'}`}>
+                    <div>{'MTWTFSS'[(date.getDay() + 6) % 7]}</div>
+                    <div>{date.getDate()}</div>
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {groups.map(g => (
+              <React.Fragment key={g.rank}>
+                <tr className="bg-gray-100">
+                  <td className="sticky left-0 z-10 bg-gray-100 px-2 py-1 font-bold text-gray-800 whitespace-nowrap">
+                    {g.rank} <span className="font-normal text-gray-500">{g.max != null ? `(max ${g.max} away)` : '(no max)'}</span>
+                  </td>
+                  {days.map(d => {
+                    const rd = rankDays[g.rank][d];
+                    return (
+                      <td key={d} title={`${rd.away}${rd.max != null ? ` of ${rd.max}` : ''} away${rd.pending ? ` (${rd.pending} waiting)` : ''}`}
+                        className={`text-center font-semibold ${RANK_DAY_STYLES[rd.status].classes} ${rd.away === 0 ? 'text-gray-300' : ''}`}>
+                        {rd.away}
+                      </td>
+                    );
+                  })}
+                </tr>
+                {g.staff.map(person => (
+                  <tr key={person.staff_id} className="border-b border-gray-100">
+                    <td className="sticky left-0 z-10 bg-white px-2 py-0.5 whitespace-nowrap text-gray-800 max-w-[10rem] truncate" title={person.name}>{person.name}</td>
+                    {days.map((d, i) => {
+                      const c = cells[person.staff_id]?.[d];
+                      const look = leaveCellLook(c, i > 0 ? cells[person.staff_id]?.[days[i - 1]] : null);
+                      return (
+                        <td key={d} className={`p-0 h-6 ${isWeekend(d) ? 'bg-gray-50' : ''}`}>
+                          {look && (
+                            <button
+                              onClick={() => onCellClick(person, d)}
+                              title={`${person.name}: ${c.approved ? `${c.approved.code} (approved)` : `${c.pending.code} (waiting)`} ${fmtDay(d)}`}
+                              className={`relative w-full h-5 text-[10px] font-bold leading-5 overflow-visible whitespace-nowrap text-left pl-0.5 ${look.classes}`}
+                            >
+                              {look.text}
+                              {look.dot && <span className="absolute top-0 right-0 w-1.5 h-1.5 rounded-full bg-amber-400" />}
+                            </button>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </React.Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function LeaveMonth({ month, days, calendar, onCellClick, onPrev, onNext, onToday }) {
+  const today = todayStr();
+  const { groups, cells, rankDays } = calendar;
+  const label = new Date(`${month}-01T00:00:00`).toLocaleDateString('en-AU', { month: 'long', year: 'numeric' });
+  return (
+    <div>
+      <NavBar label={label} onPrev={onPrev} onNext={onNext} onToday={onToday} />
+      <div className="grid grid-cols-7 gap-1">
+        {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(l => (
+          <div key={l} className="text-center text-xs font-bold text-gray-500 py-1">{l}</div>
+        ))}
+        {days.map(d => {
+          const inMonth = d.startsWith(month);
+          const flagged = groups
+            .map(g => ({ g, rd: rankDays[g.rank][d] }))
+            .filter(({ rd }) => rd.status !== 'ok');
+          const worst = flagged.some(f => f.rd.status === 'over') ? 'over' : flagged.length ? 'full' : 'ok';
+          const away = groups.flatMap(g => g.staff
+            .map(person => ({ person, c: cells[person.staff_id]?.[d] }))
+            .filter(({ c }) => c?.approved || c?.pending));
+          return (
+            <div key={d} className={`min-h-[5.5rem] p-1 rounded-md border text-xs ${inMonth ? 'border-gray-200' : 'border-gray-100 opacity-50'} ${worst !== 'ok' ? RANK_DAY_STYLES[worst].classes : isWeekend(d) ? 'bg-gray-50' : 'bg-white'}`}>
+              <div className={`font-bold ${d === today ? 'text-blue-700' : 'text-gray-700'}`}>{Number(d.slice(8))}</div>
+              {flagged.map(({ g, rd }) => (
+                <div key={g.rank} className="text-[10px] font-semibold leading-tight">{g.rank} {rd.away}/{rd.max}</div>
+              ))}
+              <div className="mt-0.5 space-y-0.5">
+                {away.map(({ person, c }) => (
+                  <button
+                    key={person.staff_id}
+                    onClick={() => onCellClick(person, d)}
+                    title={`${person.name} (${person.rank}): ${c.approved ? `${c.approved.code} approved` : `${c.pending.code} waiting`}`}
+                    className={`block w-full text-left truncate px-1 rounded text-[10px] leading-4 ${c.approved ? 'bg-violet-500 text-white' : 'bg-violet-100 text-violet-900 border border-dashed border-violet-500'}`}
+                  >
+                    {person.name.split(' ').slice(-1)[0]} {c.approved ? c.approved.code : c.pending.code}
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function PendingRequest({ request: r, departmentId, onDone }) {
+  const [counts, setCounts] = useState(null);
+  const [bookings, setBookings] = useState([]);
+  const [showCalendar, setShowCalendar] = useState(false);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  const rank = r.staff?.rank;
+  const countsTowardsCap = !!r.leave_types?.counts_towards_cap;
+  const win = leaveCalendarWindow(r.start_date, r.end_date);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const [countsRes, bookRes] = await Promise.all([
+        rank ? getLeaveCounts(departmentId, rank, win.from, win.to, r.staff_id) : Promise.resolve({ data: [] }),
+        getStaffBookingsInRange(r.staff_id, r.start_date, r.end_date),
+      ]);
+      if (cancelled) return;
+      if (countsRes.error) setError(`Couldn't load who else is away: ${countsRes.error.message}`);
+      setCounts(countsRes.data || []);
+      setBookings(bookRes.data || []);
+    })();
+    return () => { cancelled = true; };
+  }, [departmentId, rank, r.staff_id, r.start_date, r.end_date, win.from, win.to]);
+
+  const assessment = counts ? assessLeaveRequest(counts, r.start_date, r.end_date) : null;
+
+  const decide = async (approve) => {
+    let removeBookings = false;
+    if (approve && bookings.length) {
+      removeBookings = window.confirm(
+        `${r.staff?.name} is booked on ${bookings.length} shift${bookings.length === 1 ? '' : 's'} during this leave:\n\n${bookings.map(b => `${fmtDay(b.date)}: ${[b.locations?.name, b.shifts?.name].filter(Boolean).join(' · ') || 'a shift'}`).join('\n')}\n\nOK takes them off those shifts (the places are left empty to fill or offer). Cancel approves the leave and leaves the bookings for you to sort out.`,
+      );
+    } else if (!approve && !window.confirm(`Decline ${r.staff?.name}'s ${r.leave_types?.name || 'leave'} request for ${formatLeaveRange(r.start_date, r.end_date)}? They'll be emailed${note.trim() ? ' with your note' : ''}.`)) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const { error: decideError } = await decideLeaveRequest(r.leave_request_id, approve, note, approve ? leaveBlockHoursPerDay(r.staff?.fte) : null);
+    if (decideError) { setBusy(false); setError(`Couldn't ${approve ? 'approve' : 'decline'}: ${decideError.message}`); return; }
+    if (removeBookings) {
+      for (const b of bookings) {
+        const { error: delError } = await deleteStaffAssignment(b.assignment_id);
+        if (delError) { setBusy(false); setError(`Approved, but couldn't take them off ${fmtDay(b.date)}: ${delError.message}`); return; }
+      }
+    }
+    setBusy(false);
+    onDone();
+  };
+
+  return (
+    <div className={`p-4 border rounded-lg ${assessment?.overLimit ? 'border-red-300 bg-red-50/40' : 'border-gray-200'}`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <p className="font-semibold text-gray-900">{r.staff?.name} <span className="text-sm font-normal text-gray-500">{rank}</span></p>
+          <p className="text-sm text-gray-800">{r.leave_types?.name || 'Leave (type deleted)'} · {formatLeaveRange(r.start_date, r.end_date)} · {daysBetween(r.start_date, r.end_date)} day{daysBetween(r.start_date, r.end_date) === 1 ? '' : 's'}</p>
+          <p className="text-xs text-gray-500">Asked {new Date(r.created_at).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}</p>
+        </div>
+        {assessment && countsTowardsCap && assessment.hasLimit && (
+          <span className={`text-xs font-semibold px-2 py-1 rounded-full ${assessment.overLimit ? 'bg-red-100 text-red-900' : assessment.showCalendar ? 'bg-amber-100 text-amber-900' : 'bg-green-100 text-green-900'}`}>
+            {assessment.overLimit ? 'Over the maximum' : assessment.showCalendar ? 'Takes the last place' : 'Within the maximum'}
+          </span>
+        )}
+      </div>
+
+      {r.note && <p className="text-sm text-gray-700 mt-2"><span className="font-semibold">Note:</span> {r.note}</p>}
+      {r.over_limit_reason && <p className="text-sm text-red-800 mt-1"><span className="font-semibold">Reason for going over:</span> {r.over_limit_reason}</p>}
+
+      {counts === null ? (
+        <p className="text-xs text-gray-500 mt-2">Checking who else is away…</p>
+      ) : (
+        <>
+          {countsTowardsCap && assessment?.busiest && (
+            <p className="text-sm text-gray-700 mt-2">
+              Busiest day: {fmtDay(assessment.busiest.day)}, {assessment.busiest.away} other {rank}{assessment.busiest.away === 1 ? '' : 's'} away
+              {assessment.hasLimit ? ` (maximum ${assessment.max})` : ' (no maximum set)'}.
+            </p>
+          )}
+          {!countsTowardsCap && <p className="text-xs text-gray-500 mt-2">This leave type doesn't count towards the maximum.</p>}
+          {bookings.length > 0 && (
+            <p className="text-sm text-amber-800 mt-1">Already booked on {bookings.length} shift{bookings.length === 1 ? '' : 's'} in this period: {bookings.map(b => fmtDay(b.date)).join(', ')}.</p>
+          )}
+          {rank && (
+            <button onClick={() => setShowCalendar(v => !v)} className="mt-2 text-xs font-semibold text-blue-700 hover:underline">
+              {showCalendar ? 'Hide' : 'Show'} the 3 weeks either side
+            </button>
+          )}
+          {showCalendar && (
+            <div className="mt-2">
+              <LeaveCalendar from={win.from} to={win.to} counts={counts} requestStart={r.start_date} requestEnd={r.end_date} requestLabel="This request" />
+            </div>
+          )}
+        </>
+      )}
+
+      {error && <p className="text-sm text-red-700 mt-2">{error}</p>}
+
+      <div className="mt-3 flex flex-col sm:flex-row gap-2">
+        <input value={note} onChange={e => setNote(e.target.value)} placeholder="Note to them (optional)" className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm" />
+        <div className="flex gap-2">
+          <button onClick={() => decide(true)} disabled={busy || counts === null || !r.leave_type_id} className="px-4 py-2 bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white font-semibold rounded-lg text-sm">Approve</button>
+          <button onClick={() => decide(false)} disabled={busy} className="px-4 py-2 bg-red-100 hover:bg-red-200 disabled:opacity-50 text-red-900 font-semibold rounded-lg text-sm">Decline</button>
+        </div>
+      </div>
+    </div>
+  );
+}

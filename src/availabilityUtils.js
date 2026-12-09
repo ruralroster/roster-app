@@ -81,8 +81,13 @@ export const COMPLIANCE_STYLES = {
 // staff_availability.working_elsewhere). Only 'working' days stop DR App
 // offering district shifts; a plain unavailable day (leave, a day off) is
 // still open to them. To roster-app both are unavailable.
+//
+// 'leave' (a 5th state): unavailable with a leave type — approved leave
+// requests, Add leave, imported leave. Staff can't change it (RLS, see
+// migrations/2026-12-08_leave_requests.sql); only an officer can.
 export function getAvailabilityState(availabilityMap, dateStr) {
   const value = availabilityMap[dateStr];
+  if (value === 'leave') return 'leave';
   if (value === true) return 'available';
   if (value === 'working') return 'working';
   if (value === false) return 'unavailable';
@@ -90,6 +95,7 @@ export function getAvailabilityState(availabilityMap, dateStr) {
 }
 
 export function nextAvailabilityState(state) {
+  if (state === 'leave') return 'leave'; // locked: not cycled by a tap
   if (state === 'unset') return 'available';
   if (state === 'available') return 'unavailable';
   if (state === 'unavailable') return 'working';
@@ -106,7 +112,10 @@ export function stateToStoredValue(state) {
 }
 
 // A staff_availability row as an availabilityMap value.
-export const storedAvailabilityValue = (record) => (record.working_elsewhere ? 'working' : record.available);
+export const isLeaveRecord = (record) => record.available === false && !!record.leave_type_id;
+export const storedAvailabilityValue = (record) => (
+  isLeaveRecord(record) ? 'leave' : record.working_elsewhere ? 'working' : record.available
+);
 
 export const DAY_STATE_STYLES = {
   unset: {
@@ -124,6 +133,10 @@ export const DAY_STATE_STYLES = {
   working: {
     classes: 'bg-slate-500 border-slate-600 text-white hover:bg-slate-600',
     title: 'Unavailable, working elsewhere (no district shifts) — tap to clear',
+  },
+  leave: {
+    classes: 'bg-violet-500 border-violet-700 text-white',
+    title: 'On leave — can\'t be rostered',
   },
 };
 

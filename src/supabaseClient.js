@@ -7572,3 +7572,130 @@ export async function getBirthdaysToday(departmentId) {
     return { data: [], error: err };
   }
 }
+
+// ============================================================
+// LEAVE REQUESTS — migrations/2026-12-08_leave_requests.sql
+// ============================================================
+
+// Per day: how many of `rank` are away (approved leave + pending
+// requests), not counting excludeStaffId, and the rank's maximum.
+export async function getLeaveCounts(departmentId, rank, fromStr, toStr, excludeStaffId = null) {
+  const { data, error } = await supabase.rpc('leave_counts', {
+    p_department_id: departmentId, p_rank: rank, p_from: fromStr, p_to: toStr, p_exclude_staff: excludeStaffId,
+  });
+  return { data: data || [], error };
+}
+
+export async function getMyLeaveRequests(staffId) {
+  const { data, error } = await supabase
+    .from('leave_requests')
+    .select('*, leave_types(name, code)')
+    .eq('staff_id', staffId)
+    .order('start_date', { ascending: false })
+    .limit(50);
+  return { data: data || [], error };
+}
+
+export async function createLeaveRequest({ departmentId, staffId, leaveTypeId, startDate, endDate, note, overLimitReason }) {
+  const { data, error } = await supabase
+    .from('leave_requests')
+    .insert([{
+      department_id: departmentId,
+      staff_id: staffId,
+      leave_type_id: leaveTypeId,
+      start_date: startDate,
+      end_date: endDate,
+      note: note?.trim() || null,
+      over_limit_reason: overLimitReason?.trim() || null,
+    }])
+    .select()
+    .single();
+  if (!error && data) notifyLeave('leave_request', data.leave_request_id);
+  return { data, error };
+}
+
+export async function withdrawMyLeaveRequest(requestId) {
+  const { data, error } = await supabase.rpc('withdraw_my_leave_request', { p_request_id: requestId });
+  return { data, error };
+}
+
+// Officer: pending requests first, then the last 60 days' decisions.
+export async function getDepartmentLeaveRequests(departmentId) {
+  const since = new Date();
+  since.setDate(since.getDate() - 60);
+  const { data, error } = await supabase
+    .from('leave_requests')
+    .select('*, staff:staff_id(staff_id, name, rank, fte), leave_types(name, code, counts_towards_cap)')
+    .eq('department_id', departmentId)
+    .or(`status.eq.pending,created_at.gte.${since.toISOString()}`)
+    .order('start_date');
+  return { data: data || [], error };
+}
+
+export async function decideLeaveRequest(requestId, approve, note, hoursPerDay) {
+  const { data, error } = await supabase.rpc('decide_leave_request', {
+    p_request_id: requestId, p_approve: approve, p_note: note || null, p_hours_per_day: hoursPerDay ?? null,
+  });
+  if (!error) notifyLeave('leave_decision', requestId);
+  return { data, error };
+}
+
+// Shifts the person is booked on in a date range (to take them off when
+// their leave is approved).
+export async function getStaffBookingsInRange(staffId, fromStr, toStr) {
+  const { data, error } = await supabase
+    .from('staff_assignments')
+    .select('assignment_id, date, leave_code, on_call, locations(name), shifts(name)')
+    .eq('staff_id', staffId)
+    .gte('date', fromStr)
+    .lte('date', toStr)
+    .order('date');
+  return { data: (data || []).filter(a => !a.leave_code), error };
+}
+
+export async function setRankMaxOnLeave(ruleId, maxOnLeave) {
+  const { error } = await supabase.from('rank_supervision_rules').update({ max_on_leave: maxOnLeave }).eq('rule_id', ruleId);
+  return { error };
+}
+
+export async function setLeaveTypeCountsTowardsCap(leaveTypeId, counts) {
+  const { error } = await supabase.from('leave_types').update({ counts_towards_cap: !!counts }).eq('leave_type_id', leaveTypeId);
+  return { error };
+}
+
+export async function saveLeaveRequestsEmail(departmentId, email) {
+  const { error } = await supabase.from('departments').update({ leave_requests_email: email?.trim().toLowerCase() || null }).eq('department_id', departmentId);
+  return { error };
+}
+
+export async function getLeaveRequestsEmail(departmentId) {
+  const { data, error } = await supabase.from('departments').select('leave_requests_email').eq('department_id', departmentId).maybeSingle();
+  return { data: data?.leave_requests_email || '', error };
+}
+
+// Fire-and-forget email (notify-volunteering): 'leave_request' to the
+// department's leave address or officers, 'leave_decision' to the person.
+function notifyLeave(event, leaveRequestId) {
+  supabase.functions
+    .invoke('notify-volunteering', { body: { event, leaveRequestId } })
+    .then(({ data, error }) => {
+      if (error) console.error(`notify-volunteering (${event}) failed:`, error);
+      else console.log(`notify-volunteering (${event})`, data?.data);
+    })
+    .catch(err => console.error(`notify-volunteering (${event}) failed:`, err));
+}
+
+// Officer leave calendar: every leave day (unavailable with a leave type)
+// in the department from fromStr to toStr.
+export async function getDepartmentLeaveDays(departmentId, fromStr, toStr) {
+  const { data, error } = await supabase
+    .from('staff_availability')
+    .select('staff_id, date, leave_type_id')
+    .eq('department_id', departmentId)
+    .eq('available', false)
+    .not('leave_type_id', 'is', null)
+    .gte('date', fromStr)
+    .lte('date', toStr)
+    .limit(10000);
+  return { data: data || [], error };
+}

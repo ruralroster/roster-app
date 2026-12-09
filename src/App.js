@@ -33,7 +33,14 @@ function App() {
   // default. null = "use the saved preference". Reset whenever they pick a
   // department, so switching departments always starts from that
   // department's own saved preference.
-  const [viewOverride, setViewOverride] = useState(null);
+  // Leave request emails open the right side whatever the saved default:
+  // ?tab=leave (officer's Leave Requests), ?tab=myleave (your own leave).
+  const [viewOverride, setViewOverride] = useState(() => {
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    if (tab === 'leave') return 'officer';
+    if (tab === 'myleave') return 'staff';
+    return null;
+  });
   // Super admin only: the staff member whose staff app they're looking at
   // in the staff view ({ staffId, name } or null), read-only — see
   // viewAs.js. viewAsList is that department's active staff to pick from.

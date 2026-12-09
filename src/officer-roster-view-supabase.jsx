@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import StaffProfilesTab from './StaffProfilesTab';
 import StaffAccountsTab from './StaffAccountsTab';
@@ -13,6 +13,7 @@ import FairnessReport from './FairnessReport';
 import CallbacksReport from './CallbacksReport';
 import BusinessCaseReport from './BusinessCaseReport';
 import VariationsEmailSetting from './VariationsEmailSetting';
+import LeaveRequestsPanel from './LeaveRequestsPanel';
 import CalledInSetting from './CalledInSetting';
 import RuleViolationsReport, { createDefaultRuleCheckState } from './RuleViolationsReport';
 import InvestigateViolationModal from './InvestigateViolationModal';
@@ -91,6 +92,8 @@ import { createTheatreActivity,
   removeVolunteerOffer,
   getVolunteeringOverview,
   setStaffRankCanCoverSenior,
+  setRankMaxOnLeave,
+  setLeaveTypeCountsTowardsCap,
   createLeaveType,
   updateLeaveType,
   deleteLeaveType,
@@ -161,7 +164,18 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
   }, [topBarActionsRef]);
 
   // UI State
-  const [activeTab, setActiveTab] = useState('calendar');
+  // ?tab=leave (the leave request email's link) opens Settings at Leave Requests.
+  const [openLeaveRequests] = useState(() => new URLSearchParams(window.location.search).get('tab') === 'leave');
+  const [activeTab, setActiveTab] = useState(openLeaveRequests ? 'settings' : 'calendar');
+  const leaveRequestsRef = useRef(null);
+  useEffect(() => {
+    if (!openLeaveRequests) return;
+    const params = new URLSearchParams(window.location.search);
+    params.delete('tab');
+    const query = params.toString();
+    window.history.replaceState(null, '', window.location.pathname + (query ? `?${query}` : '') + window.location.hash);
+    setTimeout(() => leaveRequestsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 300);
+  }, [openLeaveRequests]);
   // Officer time on each screen, for Reports > Business case.
   useScreenTime(departmentId, activeTab);
   const [calendarWeekStart, setCalendarWeekStart] = useState(() => getMondayOfWeek(new Date()));
@@ -1719,6 +1733,24 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
     }
   };
 
+  // Ranks: the most of this rank away on leave on any one day (blank = no limit).
+  const handleSetRankMaxOnLeave = async (rank, raw) => {
+    const value = raw === '' ? null : Math.max(0, parseInt(raw, 10));
+    if (raw !== '' && Number.isNaN(value)) return;
+    if (value === (rank.max_on_leave ?? null)) return;
+    setSavingRank(true);
+    try {
+      const { error } = await setRankMaxOnLeave(rank.rule_id, value);
+      if (error) throw error;
+      await refreshStaffRanks();
+      setRankError(null);
+    } catch (err) {
+      setRankError(`Failed to update rank: ${err.message}`);
+    } finally {
+      setSavingRank(false);
+    }
+  };
+
   const handleMoveRank = async (rank, direction) => {
     const ordered = [...refData.staffRanks].sort((a, b) => a.sort_order - b.sort_order);
     const index = ordered.findIndex(r => r.rule_id === rank.rule_id);
@@ -2011,6 +2043,12 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
     } catch (err) {
       setError(`Failed to create leave type: ${err.message}`);
     }
+  };
+
+  const handleToggleLeaveTypeCounts = async (lt) => {
+    const { error } = await setLeaveTypeCountsTowardsCap(lt.leave_type_id, !lt.counts_towards_cap);
+    if (error) { setError(`Failed to update leave type: ${error.message}`); return; }
+    setRefData(prev => ({ ...prev, leaveTypes: prev.leaveTypes.map(t => t.leave_type_id === lt.leave_type_id ? { ...t, counts_towards_cap: !lt.counts_towards_cap } : t) }));
   };
 
   const handleStartEditLeaveType = (leaveType) => {
@@ -5703,6 +5741,10 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                         <div className="flex-1">
                           <p className="font-semibold text-sm text-gray-900">{lt.name}</p>
                           <p className="text-xs text-gray-600">Code: {lt.code}</p>
+                          <label className="flex items-center gap-1.5 text-xs text-gray-600 mt-1" title="Leave requests: whether this type uses up one of a rank's places (set in Ranks)">
+                            <input type="checkbox" checked={!!lt.counts_towards_cap} onChange={() => handleToggleLeaveTypeCounts(lt)} />
+                            Counts towards the maximum away per rank
+                          </label>
                         </div>
                         <div className="flex gap-2">
                           <button
@@ -6031,7 +6073,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
 
             {/* Staff & Contacts Group — Ranks, Staff and
                 Availability, Staff Activity Profiles, Staff Accounts, Phone Book */}
-            <CollapsibleSection title="Staff & Contacts">
+            <CollapsibleSection title="Staff & Contacts" defaultOpen={openLeaveRequests}>
             {/* Ranks Section — a prerequisite for adding staff at all (see
                 migrations/2026-08-31_staff_ranks.sql): a staff member's rank
                 must match one of this department's own configured ranks. */}
@@ -6125,6 +6167,20 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                                 Can cover senior shifts (advanced trainee)
                               </label>
                             )}
+                            <label className="flex items-center gap-1.5 text-xs text-gray-600 mt-1" title="Leave requests: at max - 1 away, the person asking sees the leave calendar; over it, they must give a reason. Blank = no limit.">
+                              Most away on leave at once:
+                              <input
+                                key={`${rank.rule_id}-${rank.max_on_leave ?? ''}`}
+                                type="number"
+                                min="0"
+                                defaultValue={rank.max_on_leave ?? ''}
+                                placeholder="no limit"
+                                disabled={savingRank}
+                                onBlur={(e) => handleSetRankMaxOnLeave(rank, e.target.value.trim())}
+                                onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                                className="w-20 px-2 py-0.5 border border-gray-300 rounded text-xs"
+                              />
+                            </label>
                           </div>
                           <div className="flex gap-1 items-center">
                             <button
@@ -6164,6 +6220,13 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                 </div>
               )}
             </CollapsibleSection>
+
+            {/* Leave Requests — staff ask in Settings > Leave; the email links here (?tab=leave). */}
+            <div ref={leaveRequestsRef}>
+              <CollapsibleSection title="Leave Requests" defaultOpen={openLeaveRequests}>
+                <LeaveRequestsPanel departmentId={departmentId} staff={refData.staff} staffRanks={refData.staffRanks} leaveTypes={refData.leaveTypes} />
+              </CollapsibleSection>
+            </div>
 
             {/* Staff and Availability Section */}
             <CollapsibleSection title="Staff and Availability">

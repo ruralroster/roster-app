@@ -10,6 +10,7 @@ import MyMeetings from './MyMeetings';
 import { CallbackBanner, MyCallbacks } from './CallbackPanel';
 import useScreenTime from './useScreenTime';
 import { setFullTimeHoursPerWeek } from './fteFortnight';
+import MyLeaveRequests from './MyLeaveRequests';
 import MySitesCalendar from './MySitesCalendar';
 import VariationsReminder from './VariationsReminder';
 import FlightLegTimer from './FlightLegTimer';
@@ -30,6 +31,7 @@ import {
   searchStaff,
   getStaffAvailability,
   toggleStaffAvailability,
+  getMyLeaveRequests,
   getStaffWeekScheduleForExport,
   getStaffAssignmentDatesInRange,
   getAvailableShiftsForStaff,
@@ -164,9 +166,13 @@ export default function StaffRosterView({ departmentId, staffId }) {
   }, [staffId]);
   // A notification about an offered shift links to ?tab=volunteer (see
   // supabase/functions/notify-volunteering), opening Variation directly.
-  const [activeTab, setActiveTab] = useState(() => (
-    new URLSearchParams(window.location.search).get('tab') === 'volunteer' ? 'volunteer' : 'day'
-  ));
+  // Leave decision emails link to ?tab=myleave (Settings > Leave).
+  const [activeTab, setActiveTab] = useState(() => {
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    if (tab === 'volunteer') return 'volunteer';
+    if (tab === 'myleave') return 'settings';
+    return 'day';
+  });
   const [currentDate, setCurrentDate] = useState(new Date());
   const [dayViewDate, setDayViewDate] = useState(new Date());
   const [staffMember, setStaffMember] = useState(null);
@@ -346,7 +352,10 @@ export default function StaffRosterView({ departmentId, staffId }) {
   const [extraFormQuantity, setExtraFormQuantity] = useState(1);
 
   // Settings tab state
-  const [settingsSubTab, setSettingsSubTab] = useState('profile');
+  const [settingsSubTab, setSettingsSubTab] = useState(() => (
+    new URLSearchParams(window.location.search).get('tab') === 'myleave' ? 'leave' : 'profile'
+  ));
+  const [pendingLeaveDays, setPendingLeaveDays] = useState(() => new Set());
   const [settingsWeekStart, setSettingsWeekStart] = useState(() => startOfWeek(new Date()));
   const [availabilityMap, setAvailabilityMap] = useState({});
   const [loadingAvailability, setLoadingAvailability] = useState(false);
@@ -807,6 +816,13 @@ export default function StaffRosterView({ departmentId, staffId }) {
         });
 
         setAvailabilityMap(map);
+        // Days with a leave request still waiting: outlined on the calendar.
+        const { data: myRequests } = await getMyLeaveRequests(staffId);
+        const pending = new Set();
+        (myRequests || []).filter(r => r.status === 'pending').forEach(r => {
+          for (let d = new Date(`${r.start_date}T00:00:00`); toDateStr(d) <= r.end_date; d.setDate(d.getDate() + 1)) pending.add(toDateStr(d));
+        });
+        setPendingLeaveDays(pending);
         setError(null);
       } catch (err) {
         setError(`Failed to load availability: ${err.message}`);
@@ -867,6 +883,8 @@ export default function StaffRosterView({ departmentId, staffId }) {
   const handleAvailabilityDayClick = async (date) => {
     if (!staffId) return;
     const dateStr = toDateStr(date);
+    // Leave is locked: only the rostering officer can change it.
+    if (getAvailabilityState(availabilityMap, dateStr) === 'leave') return;
     const nextState = nextAvailabilityState(getAvailabilityState(availabilityMap, dateStr));
     const storedValue = stateToStoredValue(nextState);
 
@@ -2465,6 +2483,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
         { key: 'restrictions', label: 'Restrictions' },
         { key: 'coffee', label: 'Coffee' },
         { key: 'availability', label: 'Availability' },
+        { key: 'leave', label: 'Leave' },
         { key: 'notifications', label: 'Notifications' },
         { key: 'security', label: 'Security' },
         { key: 'walkthrough', label: 'Walkthrough' },
@@ -2679,15 +2698,18 @@ export default function StaffRosterView({ departmentId, staffId }) {
                         const state = getAvailabilityState(availabilityMap, dateStr);
                         const style = DAY_STATE_STYLES[state];
                         const saving = savingAvailabilityDate === dateStr;
+                        const onLeave = state === 'leave';
+                        const pendingLeave = !onLeave && pendingLeaveDays.has(dateStr);
                         return (
                           <button
                             key={dateStr}
                             onClick={() => handleAvailabilityDayClick(date)}
-                            disabled={saving}
-                            title={style.title}
-                            className={`aspect-square p-1 rounded-lg font-semibold text-xs transition border-2 disabled:opacity-50 ${style.classes}`}
+                            disabled={saving || onLeave}
+                            title={pendingLeave ? `${style.title} — leave requested, waiting for approval` : style.title}
+                            className={`aspect-square p-1 rounded-lg font-semibold text-xs transition border-2 ${onLeave ? 'cursor-default' : 'disabled:opacity-50'} ${style.classes} ${pendingLeave ? 'outline-dashed outline-2 outline-violet-500 outline-offset-1' : ''}`}
                           >
                             {date.getDate()}
+                            {onLeave && <span className="block text-[10px] font-bold leading-none mt-0.5">Leave</span>}
                           </button>
                         );
                       })}
@@ -2695,10 +2717,16 @@ export default function StaffRosterView({ departmentId, staffId }) {
                   )}
 
                   <p className="text-xs text-gray-500 mt-3">
-                    Tap a date to cycle your availability: grey = not set, green = available, red = unavailable (you can still pick up district shifts in DR App), dark grey = working elsewhere (no district shifts either). Changes save immediately.
+                    Tap a date to cycle your availability: grey = not set, green = available, red = unavailable (you can still pick up district shifts in DR App), dark grey = working elsewhere (no district shifts either). Changes save immediately. Purple = approved leave (only the rostering officer can change it); a dashed purple outline = leave you've asked for that's waiting for approval. Ask for leave in Settings → Leave.
                   </p>
                 </div>
               </>
+            )}
+
+            {settingsSubTab === 'leave' && (
+              staffId
+                ? <MyLeaveRequests departmentId={departmentId} staffId={staffId} rank={staffMember?.rank} />
+                : <div className="bg-white rounded-lg shadow-sm p-6"><p className="text-sm text-gray-600">Leave requests need a staff record linked to your login.</p></div>
             )}
 
             {settingsSubTab === 'walkthrough' && <StaffWalkthrough />}

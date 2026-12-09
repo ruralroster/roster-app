@@ -9,6 +9,15 @@
 //                       week instead.
 //   event 'volunteer' - a staff member just volunteered. The department's
 //                       officers are told.
+//   event 'leave_request' - a staff member just asked for leave
+//                       (leave_requests, migrations/2026-12-08_leave_requests.sql).
+//                       Emailed to the department's leave_requests_email,
+//                       or every officer if that's blank, with how many of
+//                       their rank are away and a link to Settings > Leave
+//                       Requests (?tab=leave). Approving happens in the app.
+//   event 'leave_decision' - an officer just approved or declined one. The
+//                       person is emailed (and pushed), linking to their
+//                       own leave (?tab=myleave).
 //   event 'test'      - sends the caller a test, from Settings →
 //                       Notifications, to check their setup.
 //   event 'sick'      - a staff member just pressed Notify Sick. Of the
@@ -54,7 +63,7 @@
 // SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY are
 // provided automatically to every Edge Function.
 //
-// Request body: { event, theatreActivityId?, role?, departmentId? }
+// Request body: { event, theatreActivityId?, role?, departmentId?, sickReportId?, leaveRequestId? }
 // Response:     { data: { emailed, pushed, failed, skipped? } } | { error }
 
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2';
@@ -110,6 +119,17 @@ function describeCard(card: Card, role: string) {
     ? GRADE_LABEL[card.required_grade]
     : ROLE_LABEL[role] || role;
   return { date, where, shift, level };
+}
+
+function describeRange(start: string, end: string) {
+  const fmt = (s: string, withYear: boolean) => new Date(`${s}T00:00:00Z`).toLocaleDateString('en-AU', {
+    weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC', ...(withYear ? { year: 'numeric' } : {}),
+  });
+  return start === end ? fmt(start, true) : `${fmt(start, false)} to ${fmt(end, true)}`;
+}
+
+function daysInclusive(start: string, end: string) {
+  return Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86400000) + 1;
 }
 
 function escapeHtml(text: string) {
@@ -195,13 +215,13 @@ Deno.serve(async (req) => {
   const authHeader = req.headers.get('Authorization');
   if (!authHeader) return json({ error: 'Missing Authorization header' }, 401);
 
-  let body: { event?: string; theatreActivityId?: string; role?: string; departmentId?: string; sickReportId?: string };
+  let body: { event?: string; theatreActivityId?: string; role?: string; departmentId?: string; sickReportId?: string; leaveRequestId?: string };
   try {
     body = await req.json();
   } catch {
     return json({ error: 'Invalid JSON body' }, 400);
   }
-  const { event, theatreActivityId, role, departmentId, sickReportId } = body;
+  const { event, theatreActivityId, role, departmentId, sickReportId, leaveRequestId } = body;
 
   const userClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
     global: { headers: { Authorization: authHeader } },
@@ -462,7 +482,124 @@ Deno.serve(async (req) => {
       return json({ data: { ...result, recipients: (officers || []).length } });
     }
 
-    return json({ error: "event must be 'offer', 'volunteer', 'sick', 'sick_cancelled' or 'test'" }, 400);
+    if (event === 'leave_request') {
+      if (!leaveRequestId) return json({ error: 'leaveRequestId is required' }, 400);
+      const { data: request, error } = await admin
+        .from('leave_requests')
+        .select('leave_request_id, department_id, staff_id, start_date, end_date, note, over_limit_reason, status, staff:staff_id(name, rank), leave_types(name, counts_towards_cap)')
+        .eq('leave_request_id', leaveRequestId)
+        .maybeSingle();
+      if (error) throw error;
+      if (!request || !myStaffIds.has(request.staff_id)) return json({ error: 'No leave request of yours with that id' }, 403);
+      if (request.status !== 'pending') return json({ data: { skipped: `already ${request.status}` } });
+
+      const { data: claimed, error: claimError } = await admin
+        .from('leave_requests')
+        .update({ notified_at: new Date().toISOString() })
+        .eq('leave_request_id', leaveRequestId)
+        .is('notified_at', null)
+        .select('leave_request_id');
+      if (claimError) throw claimError;
+      if (!claimed || claimed.length === 0) return json({ data: { skipped: 'already notified' } });
+
+      const who = request.staff as unknown as { name: string; rank: string | null } | null;
+      const type = request.leave_types as unknown as { name: string; counts_towards_cap: boolean } | null;
+      const name = who?.name || 'Someone';
+      const range = describeRange(request.start_date, request.end_date);
+      const days = daysInclusive(request.start_date, request.end_date);
+
+      // Others of their rank away on the busiest requested day, counted as
+      // the person's own app counted them (leave_counts, as the caller).
+      let busiest = '';
+      if (type?.counts_towards_cap && who?.rank) {
+        const { data: counts } = await userClient.rpc('leave_counts', {
+          p_department_id: request.department_id, p_rank: who.rank,
+          p_from: request.start_date, p_to: request.end_date, p_exclude_staff: request.staff_id,
+        });
+        type Count = { day: string; approved: number; pending: number; max_on_leave: number | null };
+        const top = ((counts || []) as Count[]).reduce<Count | null>(
+          (best, c) => (!best || c.approved + c.pending > best.approved + best.pending ? c : best), null);
+        if (top) {
+          const away = top.approved + top.pending;
+          const max = top.max_on_leave;
+          busiest = ` On the busiest day (${describeRange(top.day, top.day)}) ${away} other ${who.rank}${away === 1 ? ' is' : 's are'} already away or asking`
+            + (max == null ? ' (no maximum set).' : `, of a maximum of ${max}${away >= max ? ': this request goes OVER the maximum.' : away === max - 1 ? ': this would take the last place.' : '.'}`);
+        }
+      }
+
+      const message = {
+        title: `Leave request: ${name}, ${range}`,
+        body: `${name}${who?.rank ? ` (${who.rank})` : ''} has asked for ${type?.name || 'leave'}, ${range} (${days} day${days === 1 ? '' : 's'}).${busiest}`
+          + (request.over_limit_reason ? ` Their reason for going over: "${request.over_limit_reason}".` : '')
+          + (request.note ? ` Their note: "${request.note}".` : '')
+          + ' Open Rstar to approve or decline it.',
+        path: '?tab=leave',
+        tag: `leave-${leaveRequestId}`,
+      };
+
+      const { data: dept, error: deptError } = await admin
+        .from('departments')
+        .select('leave_requests_email')
+        .eq('department_id', request.department_id)
+        .single();
+      if (deptError) throw deptError;
+
+      if (dept.leave_requests_email) {
+        const result = await send(admin, [{ staff_id: '', name: null, email: dept.leave_requests_email, notify_email: true }], message, { push: false });
+        return json({ data: { ...result, recipients: 1 } });
+      }
+      // No address set: every officer, whatever their email setting
+      // (approving leave is their job), and their phones.
+      const { data: officers, error: officersError } = await admin
+        .from('staff')
+        .select('staff_id, name, email, notify_email')
+        .eq('department_id', request.department_id)
+        .eq('role', 'officer')
+        .eq('active', true)
+        .neq('staff_id', request.staff_id);
+      if (officersError) throw officersError;
+      const result = await send(admin, (officers || []).map(o => ({ ...o, notify_email: true })), message);
+      return json({ data: { ...result, recipients: (officers || []).length } });
+    }
+
+    if (event === 'leave_decision') {
+      if (!leaveRequestId) return json({ error: 'leaveRequestId is required' }, 400);
+      const { data: request, error } = await admin
+        .from('leave_requests')
+        .select('leave_request_id, department_id, staff_id, start_date, end_date, status, decision_note, staff:staff_id(staff_id, name, email, notify_email), leave_types(name)')
+        .eq('leave_request_id', leaveRequestId)
+        .maybeSingle();
+      if (error) throw error;
+      if (!request) return json({ error: 'No such leave request' }, 404);
+      const { data: isOfficer } = await userClient.rpc('is_department_officer', { dept_id: request.department_id });
+      if (!isOfficer) return json({ error: 'Only an officer can do that' }, 403);
+      if (request.status !== 'approved' && request.status !== 'declined') return json({ error: 'That request has not been decided' }, 400);
+
+      const { data: claimed, error: claimError } = await admin
+        .from('leave_requests')
+        .update({ decision_notified_at: new Date().toISOString() })
+        .eq('leave_request_id', leaveRequestId)
+        .is('decision_notified_at', null)
+        .select('leave_request_id');
+      if (claimError) throw claimError;
+      if (!claimed || claimed.length === 0) return json({ data: { skipped: 'already notified' } });
+
+      const person = request.staff as unknown as Recipient | null;
+      if (!person) return json({ data: { skipped: 'no staff record' } });
+      const typeName = (request.leave_types as unknown as { name: string } | null)?.name || 'leave';
+      const range = describeRange(request.start_date, request.end_date);
+      const approved = request.status === 'approved';
+      const result = await send(admin, [{ ...person, notify_email: true }], {
+        title: `Leave ${approved ? 'approved' : 'declined'}: ${range}`,
+        body: `Your ${typeName} request for ${range} has been ${approved ? 'approved. It now shows on your availability in purple, and you won\'t be rostered on those days.' : 'declined.'}`
+          + (request.decision_note ? ` The rostering officer's note: "${request.decision_note}".` : ''),
+        path: '?tab=myleave',
+        tag: `leave-decision-${leaveRequestId}`,
+      });
+      return json({ data: { ...result, recipients: 1 } });
+    }
+
+    return json({ error: "event must be 'offer', 'volunteer', 'sick', 'sick_cancelled', 'leave_request', 'leave_decision' or 'test'" }, 400);
   } catch (err) {
     console.error('notify-volunteering error:', err);
     return json({ error: (err as Error).message || String(err) }, 500);

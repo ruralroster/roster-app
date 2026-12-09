@@ -192,7 +192,14 @@ export default function StaffAvailabilityTab({ departmentId, staffList = [], lea
   const handleDayClick = async (date) => {
     if (!selectedStaffId) return;
     const dateStr = toDateStr(date);
-    const nextState = nextAvailabilityState(getAvailabilityState(availabilityMap, dateStr));
+    const currentState = getAvailabilityState(availabilityMap, dateStr);
+    // Leave doesn't cycle: a tap offers to take that one day off leave
+    // (whole blocks are changed from Review leave).
+    if (currentState === 'leave') {
+      const typeName = leaveTypes.find(lt => lt.leave_type_id === leaveTypeMap[dateStr])?.name || 'leave';
+      if (!window.confirm(`${selectedStaff?.name || 'This person'} is on ${typeName} on ${date.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' })}. Take this day off their leave (back to not set)?`)) return;
+    }
+    const nextState = currentState === 'leave' ? 'unset' : nextAvailabilityState(currentState);
     const storedValue = stateToStoredValue(nextState);
 
     setSavingDate(dateStr);
@@ -209,6 +216,7 @@ export default function StaffAvailabilityTab({ departmentId, staffList = [], lea
         }
         return next;
       });
+      if (storedValue === null) setLeaveTypeMap(prev => { const next = { ...prev }; delete next[dateStr]; return next; });
       setError(null);
     } catch (err) {
       setError(`Failed to update availability: ${err.message}`);
@@ -229,6 +237,8 @@ export default function StaffAvailabilityTab({ departmentId, staffList = [], lea
       targets = days;
       available = true;
     }
+    // Never mark someone available over their leave.
+    targets = targets.filter(d => getAvailabilityState(availabilityMap, toDateStr(d)) !== 'leave');
 
     setLoading(true);
     try {
@@ -564,6 +574,16 @@ export default function StaffAvailabilityTab({ departmentId, staffList = [], lea
     });
   };
 
+  // Patterns and week-off mustn't write over leave (approved requests, Add
+  // leave): drop any date that's already leave for this person.
+  const withoutLeaveDays = async (dates) => {
+    if (!dates.length) return dates;
+    const { data, error: leaveError } = await getStaffLeaveDays(selectedStaffId, toDateStr(dates.reduce((a, b) => (a < b ? a : b))));
+    if (leaveError) throw leaveError;
+    const leave = new Set(data.map(r => r.date));
+    return dates.filter(d => !leave.has(toDateStr(d)));
+  };
+
   const handleApplyFortnightly = async () => {
     if (!selectedStaffId || !fortnightlyAnchorDate) return;
 
@@ -574,7 +594,7 @@ export default function StaffAvailabilityTab({ departmentId, staffList = [], lea
       const { availableDates, unavailableDates } = getDatesForFortnightlyTemplate(anchor, end, fortnightlySlots);
 
       const [availRes, unavailRes] = await Promise.all([
-        bulkSetStaffAvailability(departmentId, selectedStaffId, availableDates, true),
+        bulkSetStaffAvailability(departmentId, selectedStaffId, await withoutLeaveDays(availableDates), true),
         bulkSetStaffAvailability(departmentId, selectedStaffId, unavailableDates, false),
       ]);
       if (availRes.error) throw availRes.error;
@@ -657,7 +677,7 @@ export default function StaffAvailabilityTab({ departmentId, staffList = [], lea
 
     setApplyingRule(true);
     try {
-      const { error: bulkError } = await bulkSetStaffAvailability(departmentId, selectedStaffId, dates, false, offWeekLeaveTypeId || null);
+      const { error: bulkError } = await bulkSetStaffAvailability(departmentId, selectedStaffId, await withoutLeaveDays(dates), false, offWeekLeaveTypeId || null);
       if (bulkError) throw bulkError;
 
       setShowOffWeekModal(false);
@@ -1231,6 +1251,11 @@ export default function StaffAvailabilityTab({ departmentId, staffList = [], lea
                     className={`aspect-square p-1 rounded-lg font-semibold text-xs transition border-2 disabled:opacity-50 ${style.classes}`}
                   >
                     {date.getDate()}
+                    {state === 'leave' && (
+                      <span className="block text-[10px] font-bold leading-none mt-0.5">
+                        {leaveTypes.find(lt => lt.leave_type_id === leaveTypeMap[dateStr])?.code || 'Leave'}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1238,7 +1263,7 @@ export default function StaffAvailabilityTab({ departmentId, staffList = [], lea
           )}
 
           <p className="text-xs text-gray-500 mt-3">
-            Click a date to cycle {selectedStaff?.name || 'staff'}'s availability: grey = not set, green = available, red = unavailable (still open to district shifts in DR App), dark grey = unavailable because working elsewhere (no district shifts either).
+            Click a date to cycle {selectedStaff?.name || 'staff'}'s availability: grey = not set, green = available, red = unavailable (still open to district shifts in DR App), dark grey = unavailable because working elsewhere (no district shifts either), purple = on leave (can't be rostered; tap to take a day off leave, or use Review leave).
           </p>
         </>
       )}
