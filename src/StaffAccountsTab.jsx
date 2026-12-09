@@ -112,7 +112,11 @@ export default function StaffAccountsTab({ departmentId, refreshKey, staffRanks 
         if (markErr) throw new Error(`invited, but couldn't mark them as not clinical: ${markErr.message}`);
       }
 
-      setInviteSuccess(data?.invited ? `Invite sent to ${email.trim()}.` : `${email.trim()} already has an account — linked to this department.`);
+      setInviteSuccess(
+        data?.startPassword ? `Invite sent to ${email.trim()}. They sign in with that email and the password Temp01, and must choose their own the first time.`
+          : data?.invited ? `Invite sent to ${email.trim()}.`
+            : `${email.trim()} already has an account — linked to this department.`,
+      );
       setName('');
       setEmail('');
       setRank('');

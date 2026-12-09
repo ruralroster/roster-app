@@ -23,8 +23,16 @@
 // email limit of a few an hour, and its invite template, which is shared
 // with DR App.
 //
+// Queensland Health addresses (@health.qld.gov.au, 2026-12-08): no sign-up
+// link. The login is made straight away with the shared starting password
+// HEALTH_START_PASSWORD (Temp01) and flagged must_reset_password, so the
+// first sign-in goes to "Choose a new password" before anything else (the
+// same forced reset generate-temp-password uses; App.js). The email tells
+// them their username and that password. Other addresses keep the link.
+//
 // Request body: { departmentId, name, email, rank, role, redirectTo, staffId? }
-// Response:     { data: { staffId, invited } } | { error }
+// Response:     { data: { staffId, invited, startPassword? } } | { error }
+//   startPassword: true when the Temp01 route was used.
 
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import nodemailer from 'npm:nodemailer@6.9.16';
@@ -35,6 +43,8 @@ const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
 const GMAIL_USER = Deno.env.get('GMAIL_USER');
 const GMAIL_APP_PASSWORD = Deno.env.get('GMAIL_APP_PASSWORD');
 const ROSTER_APP_URL = 'https://ruralroster.github.io/roster-app/';
+const HEALTH_START_PASSWORD = 'Temp01';
+const isHealthEmail = (address: string) => /@health\.qld\.gov\.au$/i.test(address.trim());
 
 // Called from the browser (not server-to-server), so it needs to answer
 // the CORS preflight OPTIONS request and set these headers on every
@@ -115,11 +125,50 @@ Deno.serve(async (req) => {
     .maybeSingle();
 
   let invited = false;
+  let startPassword = false;
   let targetUserId: string;
 
   if (existingProfile) {
     // Same person, another department — link without sending a second invite.
     targetUserId = existingProfile.user_id;
+  } else if (isHealthEmail(email)) {
+    if (!GMAIL_USER || !GMAIL_APP_PASSWORD) {
+      return json({ error: 'GMAIL_USER / GMAIL_APP_PASSWORD not set' }, 500);
+    }
+    const { data: created, error: createError } = await adminClient.auth.admin.createUser({
+      email,
+      password: HEALTH_START_PASSWORD,
+      email_confirm: true,
+    });
+    if (createError) {
+      return json({ error: `Account creation failed: ${createError.message}` }, 500);
+    }
+    targetUserId = created.user.id;
+    invited = true;
+    startPassword = true;
+
+    // Flag before emailing, so there's never a moment the starting password
+    // works without forcing a change.
+    const { error: profileError } = await adminClient
+      .from('profiles')
+      .upsert({ user_id: targetUserId, email, must_reset_password: true });
+    if (profileError) {
+      await adminClient.auth.admin.deleteUser(targetUserId).catch(() => {});
+      return json({ error: `Profile link failed: ${profileError.message}` }, 500);
+    }
+
+    const [{ data: dept }, { data: row }] = await Promise.all([
+      adminClient.from('departments').select('name').eq('department_id', departmentId).maybeSingle(),
+      staffId
+        ? adminClient.from('staff').select('name').eq('staff_id', staffId).maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]);
+    try {
+      await sendInvite(email, null, name || row?.name, dept?.name);
+    } catch (e) {
+      await adminClient.auth.admin.deleteUser(targetUserId).catch(() => {});
+      return json({ error: `Invite email failed: ${e.message ?? e}` }, 500);
+    }
   } else {
     if (!GMAIL_USER || !GMAIL_APP_PASSWORD) {
       return json({ error: 'GMAIL_USER / GMAIL_APP_PASSWORD not set' }, 500);
@@ -179,7 +228,7 @@ Deno.serve(async (req) => {
       return json({ error: 'No matching unlinked staff row in this department' }, 404);
     }
 
-    return json({ data: { staffId: linkedStaff.staff_id, invited } });
+    return json({ data: { staffId: linkedStaff.staff_id, invited, startPassword } });
   }
 
   const { data: staffRow, error: staffError } = await adminClient
@@ -194,7 +243,7 @@ Deno.serve(async (req) => {
 
   await seedDefaultAvailability(adminClient, departmentId, staffRow.staff_id);
 
-  return json({ data: { staffId: staffRow.staff_id, invited } });
+  return json({ data: { staffId: staffRow.staff_id, invited, startPassword } });
 });
 
 // New staff default to available (rather than "unset", which the rest of
@@ -236,7 +285,9 @@ function firstNameOf(name?: string) {
 let transporter;
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-async function sendInvite(to: string, link: string, name?: string, departmentName?: string) {
+// link null: a Queensland Health address, which signs in with
+// HEALTH_START_PASSWORD and is made to choose its own straight away.
+async function sendInvite(to: string, link: string | null, name?: string, departmentName?: string) {
   transporter ??= nodemailer.createTransport({
     host: 'smtp.gmail.com',
     port: 465,
@@ -245,7 +296,11 @@ async function sendInvite(to: string, link: string, name?: string, departmentNam
   });
   const where = departmentName ? ` at ${departmentName}` : '';
   const intro = `You've been invited to Rstar, the roster app${where}. It shows your shifts, on call and leave, and lets you swap shifts, pick up extra ones and order your coffee from your phone.`;
-  const signIn = `After that, sign in at ${ROSTER_APP_URL} using this email address as your username and the password you chose.`;
+  const signIn = link
+    ? `After that, sign in at ${ROSTER_APP_URL} using this email address as your username and the password you chose.`
+    : `Sign in at ${ROSTER_APP_URL} with:`;
+  const credentials = [`Username: ${to}`, `Password: ${HEALTH_START_PASSWORD}`];
+  const firstSignIn = "The first time you sign in you'll be asked to choose your own password before you can go any further.";
   const iphone = 'iPhone: open ' + ROSTER_APP_URL + ' in Safari (not Chrome or the Gmail browser), tap the Share button (the square with an arrow), then "Add to Home Screen" and "Add". Open Rstar from your Home Screen from then on: phone notifications only work from there.';
   const android = 'Android: open ' + ROSTER_APP_URL + ' in Chrome and tap "Install App" on the sign-in screen. If it isn\'t there, tap the ⋮ menu (top right), then "Install app" or "Add to Home screen".';
   const help = "If there are any issues, or anything you'd like changed or added to the app, please don't hesitate to get in touch at ruralroster@gmail.com.";
@@ -254,11 +309,9 @@ async function sendInvite(to: string, link: string, name?: string, departmentNam
     '',
     intro,
     '',
-    'Tap the link below to choose your password:',
-    '',
-    link,
-    '',
-    signIn,
+    ...(link
+      ? ['Tap the link below to choose your password:', '', link, '', signIn]
+      : [signIn, '', ...credentials, '', firstSignIn]),
     '',
     'To put Rstar on your phone like an app:',
     '',
@@ -274,8 +327,16 @@ async function sendInvite(to: string, link: string, name?: string, departmentNam
   const html = [
     `<p>Dear ${escapeHtml(firstNameOf(name))},</p>`,
     `<p>${escapeHtml(intro)}</p>`,
-    `<p><a href="${link}" style="display:inline-block;padding:10px 18px;background:#1f6fb2;color:#fff;border-radius:6px;text-decoration:none;font-weight:600">Choose your password</a></p>`,
-    `<p>${escapeHtml(signIn)}</p>`,
+    ...(link
+      ? [
+        `<p><a href="${link}" style="display:inline-block;padding:10px 18px;background:#1f6fb2;color:#fff;border-radius:6px;text-decoration:none;font-weight:600">Choose your password</a></p>`,
+        `<p>${escapeHtml(signIn)}</p>`,
+      ]
+      : [
+        `<p>Sign in at <a href="${ROSTER_APP_URL}">${ROSTER_APP_URL}</a> with:</p>`,
+        `<p style="font-size:16px">Username: <strong>${escapeHtml(to)}</strong><br>Password: <strong>${HEALTH_START_PASSWORD}</strong></p>`,
+        `<p>${escapeHtml(firstSignIn)}</p>`,
+      ]),
     '<p>To put Rstar on your phone like an app:</p>',
     `<p>${escapeHtml(iphone)}</p>`,
     `<p>${escapeHtml(android)}</p>`,
