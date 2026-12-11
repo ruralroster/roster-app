@@ -19,7 +19,11 @@ const base = {
   skills: [],
 };
 
-test('the Edge Function copy matches this file exactly', () => {
+// The Edge Function copies live in the private rural-rosters-supabase repo
+// (symlinked in as ../supabase); skip this check where it isn't checked out.
+const withSupabase = fs.existsSync(path.join(__dirname, '..', 'supabase', 'functions', '_shared')) ? test : test.skip;
+
+withSupabase('the Edge Function copy matches this file exactly', () => {
   const here = fs.readFileSync(path.join(__dirname, 'offerEligibility.js'), 'utf8');
   const shared = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', '_shared', 'offerEligibility.js'), 'utf8');
   expect(shared).toBe(here);

@@ -21,7 +21,7 @@
     "build": "react-scripts build",
     "test": "react-scripts test",
     "eject": "react-scripts eject",
-    "build:functions": "node scripts/build-functions.mjs"
+    "build:functions": "cd \"$(realpath supabase)/..\" && npm run build:functions"
   },
   "eslintConfig": {
     "extends": [

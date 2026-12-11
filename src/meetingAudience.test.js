@@ -2,7 +2,11 @@ import fs from 'fs';
 import path from 'path';
 import { meetingRecipients, audienceLabel, reminderTimes, dueReminders, nightStaffIds, isNightShift } from './meetingAudience';
 
-test('the Edge Function copy of meetingAudience.js matches exactly', () => {
+// The Edge Function copies live in the private rural-rosters-supabase repo
+// (symlinked in as ../supabase); skip this check where it isn't checked out.
+const withSupabase = fs.existsSync(path.join(__dirname, '..', 'supabase', 'functions', '_shared')) ? test : test.skip;
+
+withSupabase('the Edge Function copy of meetingAudience.js matches exactly', () => {
   const here = fs.readFileSync(path.join(__dirname, 'meetingAudience.js'), 'utf8');
   const shared = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', '_shared', 'meetingAudience.js'), 'utf8');
   expect(shared).toBe(here);

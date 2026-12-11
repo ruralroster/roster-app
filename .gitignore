@@ -39,3 +39,9 @@ v3-import/
 
 # Demo login passwords for the screenshot script
 scripts/demo-copy/.screenshot-logins
+
+# Migrations and Edge Functions live in the private repo
+# ruralroster/rural-rosters-supabase (moved 2026-12-12). Locally these are
+# symlinks into ~/rural-rosters-supabase.
+/migrations
+/supabase

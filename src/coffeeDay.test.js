@@ -4,7 +4,12 @@ import path from 'path';
 import { dayCoffeeOrder, summarizeCoffeeOrder, edLateConsultant, edOnCallStaffId, edOnCallDutyType } from './coffeeDay';
 import { dutyTypeForOnCallKind } from './rosterExcelImport';
 
-test.each(['coffeeDay.js', 'coffeeUtils.js', 'shiftSessionUtils.js', 'jobColours.js'])(
+// The Edge Function copies live in the private rural-rosters-supabase repo
+// (symlinked in as ../supabase); skip this check where it isn't checked out.
+const SHARED = path.join(__dirname, '..', 'supabase', 'functions', '_shared');
+const withSupabase = fs.existsSync(SHARED) ? test : test.skip;
+
+withSupabase.each(['coffeeDay.js', 'coffeeUtils.js', 'shiftSessionUtils.js', 'jobColours.js'])(
   'the Edge Function copy of %s matches exactly',
   (file) => {
     const here = fs.readFileSync(path.join(__dirname, file), 'utf8');
@@ -13,9 +18,11 @@ test.each(['coffeeDay.js', 'coffeeUtils.js', 'shiftSessionUtils.js', 'jobColours
   },
 );
 
-test('the deployable coffee-order/index.ts is rebuilt from its source', () => {
+withSupabase('the deployable coffee-order/index.ts is rebuilt from its source', () => {
   // Throws (failing the test) if npm run build:functions needs running.
-  execFileSync('node', ['scripts/build-functions.mjs', '--check'], { cwd: path.join(__dirname, '..'), stdio: 'pipe' });
+  // Runs in the private repo itself: built through the symlink, esbuild's
+  // path comments would differ.
+  execFileSync('node', ['scripts/build-functions.mjs', '--check'], { cwd: path.join(fs.realpathSync(SHARED), '..', '..', '..'), stdio: 'pipe' });
 });
 
 const MORNING = { start_time: '08:00:00', end_time: '17:00:00' };
