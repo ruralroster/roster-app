@@ -80,3 +80,11 @@ describe('extractRmoWeek on-call notes', () => {
     expect(anusheh.days.every(d => !d.rawOnCall)).toBe(true);
   });
 });
+
+describe('GP (2026-12-10)', () => {
+  const { resolveRmoShiftCode } = require('./rosterExcelImport');
+  it('is working elsewhere, not leave', () => {
+    expect(resolveRmoShiftCode('GP')).toEqual({ availability: false, workingElsewhere: true });
+    expect(resolveRmoShiftCode('GP').leaveCode).toBeUndefined();
+  });
+});

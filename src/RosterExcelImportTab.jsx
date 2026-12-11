@@ -1217,6 +1217,8 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
                       ? (r.leaveCode ? `Leave (${r.leaveCode})` : 'Unavailable')
                       : r.action === 'mark available'
                         ? 'Available'
+                      : r.action === 'mark working elsewhere'
+                        ? 'Working elsewhere (unavailable, not leave)'
                       : r.action === 'on call'
                         ? `On call: ${r.dutyLabel}`
                         : `${r.job ? `${r.job}: ` : ''}${r.location} / ${r.activity} ${r.start}–${r.end}`}

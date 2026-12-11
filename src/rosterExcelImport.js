@@ -546,7 +546,9 @@ const RMO_DAY_LOCATION_TOKEN_MAP = {
 // "Clinic", and both are 08:00-18:00 (confirmed 2026-08-26).
 const RMO_BARE_CODE_MAP = {
   'A/L': { leaveCode: 'AL' },
-  'GP': { leaveCode: 'GP' },
+  // GP is a different job (a GP practice), not leave: unavailable here,
+  // working elsewhere (2026-12-10).
+  'GP': { availability: false, workingElsewhere: true },
   'PDL': { leaveCode: 'PDL' }, // Professional Development Leave
   'LSL': { leaveCode: 'LSL' }, // Long Service Leave — confirmed 2026-09-15
   'Day Shift': clinicalSegment('Ward 1', 'Ward Care Cover', '08:00', '18:00'),

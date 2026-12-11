@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, ChevronLeft, ChevronRight, Loader, X } from 'lucide-react';
+import { AlertCircle, ChevronLeft, ChevronRight, Loader, Plus, X } from 'lucide-react';
 import {
   getDepartmentLeaveRequests,
   getDepartmentLeaveDays,
@@ -9,6 +9,8 @@ import {
   deleteStaffAssignment,
   getLeaveRequestsEmail,
   saveLeaveRequestsEmail,
+  getStaffLeaveDays,
+  bulkSetStaffAvailability,
 } from './supabaseClient';
 import LeaveCalendar from './LeaveCalendar';
 import {
@@ -65,6 +67,7 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
   const [monthCursor, setMonthCursor] = useState(() => todayStr());
   const [openRequestId, setOpenRequestId] = useState(null);
   const [openLeave, setOpenLeave] = useState(null); // { staff, date }
+  const [addLeave, setAddLeave] = useState(null); // { staffId, date } for the Add leave form
 
   const range = useMemo(() => {
     if (view === 'month') { const m = monthGridRange(monthCursor); return { from: m.from, to: m.to }; }
@@ -120,6 +123,14 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
     const c = calendar.cells[person.staff_id]?.[date];
     if (c?.pending) setOpenRequestId(c.pending.requestId);
     else if (c?.approved) setOpenLeave({ person, date });
+    else setAddLeave({ staffId: person.staff_id, date });
+  };
+  const onAddLeave = (date) => setAddLeave({ staffId: '', date: date || todayStr() });
+
+  const afterAddLeave = async () => {
+    setAddLeave(null);
+    await loadLeaveDays();
+    onChanged?.();
   };
 
   return (
@@ -136,9 +147,14 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
             </button>
           ))}
         </div>
-        <button onClick={() => setShowEmail(v => !v)} className="text-xs font-semibold text-blue-700 hover:underline">
-          {showEmail ? 'Hide' : 'Where requests are emailed'}
-        </button>
+        <div className="flex items-center gap-3">
+          <button onClick={() => onAddLeave()} className="inline-flex items-center gap-1 px-3 py-1.5 bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold rounded-lg">
+            <Plus size={14} /> Add leave
+          </button>
+          <button onClick={() => setShowEmail(v => !v)} className="text-xs font-semibold text-blue-700 hover:underline">
+            {showEmail ? 'Hide' : 'Where requests are emailed'}
+          </button>
+        </div>
       </div>
 
       {showEmail && (
@@ -190,6 +206,7 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
           days={days}
           calendar={calendar}
           onCellClick={onCellClick}
+          onAddLeave={onAddLeave}
           onPrev={() => setMonthCursor(addDays(`${monthGridRange(monthCursor).month}-01`, -1))}
           onNext={() => setMonthCursor(addDays(`${monthGridRange(monthCursor).month}-01`, 32))}
           onToday={() => setMonthCursor(todayStr())}
@@ -230,7 +247,7 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
           <span className="flex items-center gap-1"><span className="inline-block w-4 h-3 rounded-sm bg-violet-100 border border-dashed border-violet-500" /> Waiting: tap to approve or decline</span>
           <span className="flex items-center gap-1"><span className={`inline-block w-4 h-3 rounded-sm ${RANK_DAY_STYLES.full.classes}`} /> Rank at its maximum</span>
           <span className="flex items-center gap-1"><span className={`inline-block w-4 h-3 rounded-sm ${RANK_DAY_STYLES.over.classes}`} /> Over the maximum</span>
-          <span>Only leave types that count towards the maximum are counted.</span>
+          <span>Only leave types that count towards the maximum are counted. Tap an empty day to add leave that's already been approved.</span>
         </div>
       )}
 
@@ -239,6 +256,20 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
           {openRequest.status === 'pending'
             ? <PendingRequest request={openRequest} departmentId={departmentId} onDone={afterDecision} />
             : <p className="text-sm">This request is {openRequest.status}.</p>}
+        </Modal>
+      )}
+
+      {addLeave && (
+        <Modal onClose={() => setAddLeave(null)}>
+          <AddLeaveForm
+            departmentId={departmentId}
+            groups={calendar.groups}
+            leaveTypes={leaveTypes}
+            initialStaffId={addLeave.staffId}
+            initialDate={addLeave.date}
+            onDone={afterAddLeave}
+            onCancel={() => setAddLeave(null)}
+          />
         </Modal>
       )}
 
@@ -357,6 +388,14 @@ function LeaveGrid({ days, calendar, onCellClick, onPrev, onNext, onToday }) {
                       const look = leaveCellLook(c, i > 0 ? cells[person.staff_id]?.[days[i - 1]] : null);
                       return (
                         <td key={d} className={`p-0 h-6 ${isWeekend(d) ? 'bg-gray-50' : ''}`}>
+                          {!look && (
+                            <button
+                              onClick={() => onCellClick(person, d)}
+                              title={`Add leave for ${person.name} from ${fmtDay(d)}`}
+                              aria-label={`Add leave for ${person.name} from ${fmtDay(d)}`}
+                              className="w-full h-5 hover:bg-violet-100"
+                            />
+                          )}
                           {look && (
                             <button
                               onClick={() => onCellClick(person, d)}
@@ -381,7 +420,7 @@ function LeaveGrid({ days, calendar, onCellClick, onPrev, onNext, onToday }) {
   );
 }
 
-function LeaveMonth({ month, days, calendar, onCellClick, onPrev, onNext, onToday }) {
+function LeaveMonth({ month, days, calendar, onCellClick, onAddLeave, onPrev, onNext, onToday }) {
   const today = todayStr();
   const { groups, cells, rankDays } = calendar;
   const label = new Date(`${month}-01T00:00:00`).toLocaleDateString('en-AU', { month: 'long', year: 'numeric' });
@@ -403,7 +442,12 @@ function LeaveMonth({ month, days, calendar, onCellClick, onPrev, onNext, onToda
             .filter(({ c }) => c?.approved || c?.pending));
           return (
             <div key={d} className={`min-h-[5.5rem] p-1 rounded-md border text-xs ${inMonth ? 'border-gray-200' : 'border-gray-100 opacity-50'} ${worst !== 'ok' ? RANK_DAY_STYLES[worst].classes : isWeekend(d) ? 'bg-gray-50' : 'bg-white'}`}>
-              <div className={`font-bold ${d === today ? 'text-blue-700' : 'text-gray-700'}`}>{Number(d.slice(8))}</div>
+              <div className="flex items-center justify-between">
+                <span className={`font-bold ${d === today ? 'text-blue-700' : 'text-gray-700'}`}>{Number(d.slice(8))}</span>
+                <button onClick={() => onAddLeave(d)} title={`Add leave from ${fmtDay(d)}`} aria-label={`Add leave from ${fmtDay(d)}`} className="p-0.5 rounded text-gray-400 hover:text-violet-700 hover:bg-violet-100">
+                  <Plus size={12} />
+                </button>
+              </div>
               {flagged.map(({ g, rd }) => (
                 <div key={g.rank} className="text-[10px] font-semibold leading-tight">{g.rank} {rd.away}/{rd.max}</div>
               ))}
@@ -422,6 +466,147 @@ function LeaveMonth({ month, days, calendar, onCellClick, onPrev, onNext, onToda
             </div>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+// Add leave straight from the calendar, for leave already approved (e.g.
+// before Rstar): saved like Staff and Availability > Add leave (every day
+// unavailable with the type, the person's FTE share of hours each day).
+// Before saving it shows whether it takes the rank to or over its maximum,
+// any leave it replaces, and shifts they're booked on (taken off if ticked).
+function AddLeaveForm({ departmentId, groups, leaveTypes, initialStaffId, initialDate, onDone, onCancel }) {
+  const people = groups.flatMap(g => g.staff);
+  const [staffId, setStaffId] = useState(initialStaffId || '');
+  const [leaveTypeId, setLeaveTypeId] = useState('');
+  const [start, setStart] = useState(initialDate || '');
+  const [end, setEnd] = useState(initialDate || '');
+  const [check, setCheck] = useState(null); // { counts, bookings, existing }
+  const [checking, setChecking] = useState(false);
+  const [removeBookings, setRemoveBookings] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+
+  const person = people.find(p => p.staff_id === staffId);
+  const type = leaveTypes.find(t => t.leave_type_id === leaveTypeId);
+  const datesValid = start && end && end >= start && daysBetween(start, end) <= 366;
+
+  useEffect(() => {
+    if (!person || !datesValid) { setCheck(null); return; }
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      setChecking(true);
+      const [countsRes, bookRes, leaveRes] = await Promise.all([
+        getLeaveCounts(departmentId, person.rank, start, end, person.staff_id),
+        getStaffBookingsInRange(person.staff_id, start, end),
+        getStaffLeaveDays(person.staff_id, start),
+      ]);
+      if (cancelled) return;
+      setChecking(false);
+      const failed = countsRes.error || bookRes.error || leaveRes.error;
+      if (failed) { setError(`Couldn't check this leave: ${failed.message}`); return; }
+      setError(null);
+      setCheck({ counts: countsRes.data, bookings: bookRes.data, existing: leaveRes.data.filter(r => r.date <= end) });
+    }, 300);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [departmentId, person, start, end, datesValid]);
+
+  const assessment = check && type?.counts_towards_cap ? assessLeaveRequest(check.counts, start, end) : null;
+  // Adding (not asking): the rank goes over on a day already at its max,
+  // and reaches it on a day at max - 1.
+  const overDays = assessment?.fullDays || [];
+  const fillDays = assessment?.lastDays || [];
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    const dates = dateRange(start, end).map(s => new Date(`${s}T00:00:00`));
+    const { error: saveError } = await bulkSetStaffAvailability(departmentId, person.staff_id, dates, false, leaveTypeId, leaveBlockHoursPerDay(person.fte));
+    if (saveError) { setSaving(false); setError(`Couldn't add the leave: ${saveError.message}`); return; }
+    if (removeBookings) {
+      for (const b of check?.bookings || []) {
+        const { error: delError } = await deleteStaffAssignment(b.assignment_id);
+        if (delError) { setSaving(false); setError(`Leave added, but couldn't take them off ${fmtDay(b.date)}: ${delError.message}`); return; }
+      }
+    }
+    setSaving(false);
+    onDone();
+  };
+
+  return (
+    <div>
+      <h3 className="text-lg font-bold text-gray-900">Add leave</h3>
+      <p className="text-xs text-gray-600 mb-3">For leave that's already approved. It goes straight on: they can't be rostered on these days, and it counts towards their FTE.</p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+        <label>
+          <span className="block text-xs font-semibold text-gray-600 uppercase mb-1">Person</span>
+          <select value={staffId} onChange={e => setStaffId(e.target.value)} className="w-full px-3 py-2 border border-gray-300 rounded-lg">
+            <option value="">Choose…</option>
+            {groups.map(g => (
+              <optgroup key={g.rank} label={g.rank}>
+                {g.staff.map(p => <option key={p.staff_id} value={p.staff_id}>{p.name}</option>)}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span className="block text-xs font-semibold text-gray-600 uppercase mb-1">Leave type</span>
+          <select value={leaveTypeId} onChange={e => setLeaveTypeId(e.target.value)} className="w-full px-3 py-2 border border-gray-300 rounded-lg">
+            <option value="">Choose…</option>
+            {leaveTypes.map(t => <option key={t.leave_type_id} value={t.leave_type_id}>{t.code} · {t.name}</option>)}
+          </select>
+        </label>
+        <label>
+          <span className="block text-xs font-semibold text-gray-600 uppercase mb-1">First day</span>
+          <input type="date" value={start} onChange={e => { setStart(e.target.value); if (!end || end < e.target.value) setEnd(e.target.value); }} className="w-full px-3 py-2 border border-gray-300 rounded-lg" />
+        </label>
+        <label>
+          <span className="block text-xs font-semibold text-gray-600 uppercase mb-1">Last day</span>
+          <input type="date" min={start} value={end} onChange={e => setEnd(e.target.value)} className="w-full px-3 py-2 border border-gray-300 rounded-lg" />
+        </label>
+      </div>
+
+      {start && end && end < start && <p className="text-sm text-red-700 mt-2">The last day is before the first day.</p>}
+      {datesValid && person && (
+        <p className="text-sm text-gray-700 mt-2">
+          {daysBetween(start, end)} day{daysBetween(start, end) === 1 ? '' : 's'}: {formatLeaveRange(start, end)}
+          {` · counts ${Math.round(leaveBlockHoursPerDay(person.fte) * daysBetween(start, end) * 10) / 10} hours towards FTE`}
+        </p>
+      )}
+      {checking && <p className="text-sm text-gray-500 mt-2 flex items-center gap-2"><Loader size={14} className="animate-spin" /> Checking…</p>}
+
+      {check && !checking && (
+        <div className="mt-2 space-y-1 text-sm">
+          {overDays.length > 0 && (
+            <p className="text-red-800">Takes {person.rank}s over their maximum of {assessment.max} on {overDays.length} day{overDays.length === 1 ? '' : 's'} ({overDays.slice(0, 5).map(fmtDay).join(', ')}{overDays.length > 5 ? '…' : ''}).</p>
+          )}
+          {fillDays.length > 0 && (
+            <p className="text-amber-800">Takes {person.rank}s to their maximum of {assessment.max} on {fillDays.length} day{fillDays.length === 1 ? '' : 's'}.</p>
+          )}
+          {type && !type.counts_towards_cap && <p className="text-xs text-gray-500">{type.name} doesn't count towards the maximum.</p>}
+          {check.existing.length > 0 && (
+            <p className="text-amber-800">Already on leave on {check.existing.length} of these days; saving changes them to {type?.code || 'this type'}.</p>
+          )}
+          {check.bookings.length > 0 && (
+            <label className="flex items-start gap-2 text-amber-900">
+              <input type="checkbox" className="mt-1" checked={removeBookings} onChange={e => setRemoveBookings(e.target.checked)} />
+              <span>
+                Take them off the {check.bookings.length} shift{check.bookings.length === 1 ? '' : 's'} they're booked on
+                ({check.bookings.slice(0, 6).map(b => `${fmtDay(b.date)}${b.locations?.name ? ` ${b.locations.name}` : ''}`).join('; ')}{check.bookings.length > 6 ? '…' : ''}). The places are left empty to fill or offer.
+              </span>
+            </label>
+          )}
+        </div>
+      )}
+
+      {error && <p className="text-sm text-red-700 mt-2">{error}</p>}
+
+      <div className="flex gap-2 mt-4">
+        <button onClick={save} disabled={!person || !type || !datesValid || checking || !check || saving} className="flex-1 px-4 py-2 bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white font-semibold rounded-lg">
+          {saving ? 'Saving…' : 'Add leave'}
+        </button>
+        <button onClick={onCancel} className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold rounded-lg">Cancel</button>
       </div>
     </div>
   );

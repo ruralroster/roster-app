@@ -1929,6 +1929,23 @@ export async function bulkSetStaffAvailability(departmentId, staffId, dates, ava
   }
 }
 
+// Unavailable because they're working elsewhere (e.g. GP, a different
+// job): not leave, so any leave type or hours on those days are cleared.
+export async function setStaffWorkingElsewhere(departmentId, staffId, dates) {
+  if (!dates.length) return { data: [], error: null };
+  const rows = dates.map(date => ({
+    department_id: departmentId,
+    staff_id: staffId,
+    date: toLocalDateStr(date),
+    available: false,
+    working_elsewhere: true,
+    leave_type_id: null,
+    leave_hours: null,
+  }));
+  const { data, error } = await supabase.from('staff_availability').upsert(rows, { onConflict: 'staff_id,date' }).select();
+  return { data, error };
+}
+
 // A person's leave days (unavailable with a leave type) from fromStr on,
 // for Staff & Availability > Review leave.
 export async function getStaffLeaveDays(staffId, fromStr) {
@@ -6234,6 +6251,17 @@ export async function importRosterWeek(departmentId, people, refLists, { dryRun 
       const date = parseExcelDate(day.date);
       if (!date) {
         results.push({ ...entry, ok: false, reason: `Could not parse date "${day.date}"` });
+        continue;
+      }
+
+      if (resolved.workingElsewhere && !resolved.segments?.length) {
+        const action = 'mark working elsewhere';
+        if (dryRun) {
+          results.push({ ...entry, ok: true, action });
+          continue;
+        }
+        const { error } = await setStaffWorkingElsewhere(departmentId, staff.staff_id, [date]);
+        results.push({ ...entry, ok: !error, action, error: error?.message });
         continue;
       }
 
