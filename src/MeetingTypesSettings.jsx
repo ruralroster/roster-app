@@ -5,7 +5,7 @@ import { MeetingForm, blankMeeting, meetingDraft, meetingFields, meetingProblem,
 import { audienceLabel } from './meetingAudience';
 
 // ============================================================
-// MEETINGS — Settings → Locations & Activities → Meetings
+// MEETINGS — Settings → Work to roster → Meetings
 // ============================================================
 //
 // The department's regular meetings (Junior teaching, ID meeting, SMO
