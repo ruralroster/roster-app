@@ -3003,7 +3003,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                         </button>
                       )
                     ) : (
-                      <p className="text-xs text-gray-500">An officer can set a Coffee Place number in Settings → Phone Book to text this order directly from here.</p>
+                      <p className="text-xs text-gray-500">An officer can set a Coffee Place number in Settings → Phone book and coffee to text this order directly from here.</p>
                     )}
                   </div>
                 )}

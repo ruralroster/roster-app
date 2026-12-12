@@ -6120,7 +6120,7 @@ export async function importRosterWeek(departmentId, people, refLists, { dryRun 
               ...onCallEntry,
               ok: false,
               reason: named
-                ? `On call (${name}) — no on-call slot called "${name}" in Settings → Duty Types, not imported`
+                ? `On call (${name}) — no on-call slot called "${name}" in Settings → On-call and duty types, not imported`
                 : `On call (${name}) — no single matching on-call slot in the department's duty types, not imported`,
             });
             return;
