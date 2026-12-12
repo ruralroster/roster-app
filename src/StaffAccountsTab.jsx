@@ -113,7 +113,7 @@ export default function StaffAccountsTab({ departmentId, refreshKey, staffRanks 
       }
 
       setInviteSuccess(
-        data?.startPassword ? `Invite sent to ${email.trim()}. They sign in with that email and the password Temp01, and must choose their own the first time.`
+        data?.startPassword ? `Invite sent to ${email.trim()}. The email has a one-time password just for them, and they must choose their own the first time they sign in.`
           : data?.invited ? `Invite sent to ${email.trim()}.`
             : `${email.trim()} already has an account — linked to this department.`,
       );
