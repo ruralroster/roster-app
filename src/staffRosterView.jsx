@@ -59,11 +59,13 @@ import {
   addCoffeeOrderExtra,
   removeCoffeeOrderExtra,
   markCoffeeOrderTexted,
+  getCoffeeStaffChoices,
   getBirthdaysToday,
 } from './supabaseClient';
 import CollapsibleSection from './CollapsibleSection';
 import CoffeePicker from './CoffeePicker';
-import { summarizeCoffeeOrder } from './coffeeDay';
+import { summarizeCoffeeOrder, coffeeLabel } from './coffeeDay';
+import { matchStaffByName, savedOrderForPick, alreadyOnTodaysList } from './coffeeStaffPick';
 import EditableCell from './EditableCell';
 import { getSessionGroups, SESSION_GROUP_ORDER, SESSION_GROUP_LABELS, getDepartmentSessionBoundaries, dedupeAssignmentsByShift } from './shiftSessionUtils';
 import {
@@ -350,6 +352,14 @@ export default function StaffRosterView({ departmentId, staffId }) {
   const [extraFormMilkType, setExtraFormMilkType] = useState(MILK_TYPES[0]);
   const [extraFormExtraShot, setExtraFormExtraShot] = useState(false);
   const [extraFormQuantity, setExtraFormQuantity] = useState(1);
+  // The add form's name box doubles as a staff picker: typing a name offers
+  // matching staff, and picking one fills in their saved order (editable,
+  // for today only; see coffeeStaffPick.js). extraFormStaff is the picked
+  // person, cleared again if the name is then edited.
+  const [coffeeStaffChoices, setCoffeeStaffChoices] = useState(null); // null until loaded
+  const [extraFormStaff, setExtraFormStaff] = useState(null); // { staff_id, name, hasSavedOrder, savedNoCoffee }
+  const [extraFormNameOpen, setExtraFormNameOpen] = useState(false);
+  const [extraFormNameHighlight, setExtraFormNameHighlight] = useState(0);
 
   // Settings tab state
   const [settingsSubTab, setSettingsSubTab] = useState(() => (
@@ -1269,14 +1279,67 @@ export default function StaffRosterView({ departmentId, staffId }) {
     }
   };
 
-  const handleOpenAddCoffeeExtra = () => {
+  const handleOpenAddCoffeeExtra = async () => {
     setExtraFormLabel('');
     setExtraFormCoffeeType(COFFEE_TYPES[1]);
     setExtraFormMilkType(MILK_TYPES[0]);
     setExtraFormExtraShot(false);
     setExtraFormQuantity(1);
+    setExtraFormStaff(null);
+    setExtraFormNameOpen(false);
     setShowAddCoffeeExtra(true);
+    // Fetched once per popup opening, so a saved order changed today shows.
+    setCoffeeStaffChoices(null);
+    const { data, error } = await getCoffeeStaffChoices(departmentId);
+    if (error) console.error('getCoffeeStaffChoices error:', error);
+    setCoffeeStaffChoices(data || []);
   };
+
+  const coffeeStaffMatches = extraFormNameOpen && !extraFormStaff
+    ? matchStaffByName(coffeeStaffChoices || [], extraFormLabel)
+    : [];
+
+  const handleExtraFormNameChange = (text) => {
+    setExtraFormLabel(text);
+    setExtraFormNameOpen(true);
+    setExtraFormNameHighlight(0);
+    // Editing the name after picking someone unlinks them; the drink
+    // already filled in stays as it is.
+    if (extraFormStaff && text.trim() !== (extraFormStaff.name || '').trim()) setExtraFormStaff(null);
+  };
+
+  // Picking a staff member: their name, and their saved order filled in to
+  // change for today if wanted. No saved order (or a saved "No Coffee")
+  // leaves the coffee blank, to be chosen before Add.
+  const handlePickCoffeeStaff = (person) => {
+    const saved = savedOrderForPick(person.coffee_order);
+    setExtraFormLabel(person.name);
+    setExtraFormStaff({ staff_id: person.staff_id, name: person.name, hasSavedOrder: saved.hasSavedOrder, savedNoCoffee: saved.savedNoCoffee });
+    setExtraFormCoffeeType(saved.coffeeType);
+    setExtraFormMilkType(saved.milkType || MILK_TYPES[0]);
+    setExtraFormExtraShot(saved.extraShot);
+    setExtraFormQuantity(1);
+    setExtraFormNameOpen(false);
+  };
+
+  const handleExtraFormNameKeyDown = (e) => {
+    if (coffeeStaffMatches.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setExtraFormNameHighlight(i => Math.min(i + 1, coffeeStaffMatches.length - 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setExtraFormNameHighlight(i => Math.max(i - 1, 0));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      handlePickCoffeeStaff(coffeeStaffMatches[Math.min(extraFormNameHighlight, coffeeStaffMatches.length - 1)]);
+    } else if (e.key === 'Escape') {
+      setExtraFormNameOpen(false);
+    }
+  };
+
+  const extraFormStaffOnList = !!extraFormStaff
+    && alreadyOnTodaysList(extraFormStaff.staff_id, coffeeModalStaff, coffeeRemovedStaffIds);
 
   const handleExtraCoffeeTypeChange = (newType) => {
     setExtraFormCoffeeType(newType);
@@ -1285,6 +1348,10 @@ export default function StaffRosterView({ departmentId, staffId }) {
   };
 
   const handleSubmitCoffeeExtra = async () => {
+    if (!extraFormCoffeeType || extraFormCoffeeType === NO_COFFEE) {
+      setCoffeeModalError(`Choose a coffee${extraFormLabel.trim() ? ` for ${extraFormLabel.trim()}` : ''} first`);
+      return;
+    }
     const quantity = Math.max(1, Math.round(Number(extraFormQuantity)) || 1);
     const milkType = milkIsFixedForCoffeeType(extraFormCoffeeType) ? NO_MILK : extraFormMilkType;
     const { data, error } = await addCoffeeOrderExtra(departmentId, new Date(), {
@@ -1301,6 +1368,15 @@ export default function StaffRosterView({ departmentId, staffId }) {
     }
     setCoffeeExtras(prev => [...prev, data]);
     setShowAddCoffeeExtra(false);
+    if (extraFormStaff) {
+      const pickedId = extraFormStaff.staff_id;
+      setCoffeeAttentionList(prev => prev.filter(x => x.staff_id !== pickedId));
+      // Rostered today already: this coffee replaces their usual one for
+      // today, so take them off today's list rather than order two.
+      if (alreadyOnTodaysList(pickedId, coffeeModalStaff, coffeeRemovedStaffIds)) {
+        await handleToggleCoffeeStaffRemoved(pickedId, true);
+      }
+    }
   };
 
   const handleRemoveCoffeeExtra = async (extraId) => {
@@ -3104,29 +3180,72 @@ export default function StaffRosterView({ departmentId, staffId }) {
                 <div className={(coffeeOrdersForModal.length > 0 || coffeeExtras.length > 0) ? 'mt-4 pt-4 border-t border-gray-200 flex-shrink-0' : 'flex-shrink-0'}>
                   {showAddCoffeeExtra ? (
                     <div className="p-3 border border-gray-200 rounded-lg space-y-2">
-                      <p className="text-xs font-semibold text-gray-600 uppercase">Add someone not on the roster</p>
-                      <input
-                        type="text"
-                        value={extraFormLabel}
-                        onChange={(e) => setExtraFormLabel(e.target.value)}
-                        placeholder="Who's it for? (optional — e.g. Locum)"
-                        className="w-full px-2 py-1.5 border border-gray-300 rounded text-sm"
-                      />
+                      <p className="text-xs font-semibold text-gray-600 uppercase">Add a coffee for today</p>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          value={extraFormLabel}
+                          onChange={(e) => handleExtraFormNameChange(e.target.value)}
+                          onKeyDown={handleExtraFormNameKeyDown}
+                          onFocus={() => setExtraFormNameOpen(true)}
+                          onBlur={() => setExtraFormNameOpen(false)}
+                          placeholder="Type a staff name, or who it's for (e.g. Locum)"
+                          autoComplete="off"
+                          role="combobox"
+                          aria-expanded={coffeeStaffMatches.length > 0}
+                          aria-autocomplete="list"
+                          className="w-full px-2 py-1.5 border border-gray-300 rounded text-sm"
+                        />
+                        {coffeeStaffMatches.length > 0 && (
+                          <ul role="listbox" className="absolute z-10 left-0 right-0 mt-1 max-h-48 overflow-y-auto bg-white border border-gray-200 rounded shadow-lg">
+                            {coffeeStaffMatches.map((person, i) => {
+                              const saved = savedOrderForPick(person.coffee_order);
+                              return (
+                                <li
+                                  key={person.staff_id}
+                                  role="option"
+                                  aria-selected={i === extraFormNameHighlight}
+                                  // mousedown, not click: picks before the box loses focus and closes the list.
+                                  onMouseDown={(e) => { e.preventDefault(); handlePickCoffeeStaff(person); }}
+                                  onMouseEnter={() => setExtraFormNameHighlight(i)}
+                                  className={`px-2 py-1.5 text-sm cursor-pointer ${i === extraFormNameHighlight ? 'bg-blue-50' : ''}`}
+                                >
+                                  <span className="font-medium text-gray-900">{person.name}</span>
+                                  <span className="text-xs text-gray-500"> · {saved.hasSavedOrder ? coffeeLabel(saved) : 'No saved order'}</span>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+                      {extraFormStaff && (
+                        <p className="text-xs text-gray-600">
+                          {extraFormStaff.hasSavedOrder
+                            ? 'Their usual order is filled in. Any change here is for today only.'
+                            : extraFormStaff.savedNoCoffee
+                              ? 'Their saved order is No Coffee. Choose a coffee for today.'
+                              : 'No saved order. Choose a coffee for today.'}
+                          {extraFormStaffOnList ? ' They\'re on today\'s list already, so this replaces their usual coffee today.' : ''}
+                        </p>
+                      )}
                       <div className="flex gap-2">
                         <select
                           value={extraFormCoffeeType}
                           onChange={(e) => handleExtraCoffeeTypeChange(e.target.value)}
                           className="flex-1 min-w-0 px-2 py-1.5 border border-gray-300 rounded text-sm"
                         >
+                          {!extraFormCoffeeType && <option value="">Choose a coffee</option>}
                           {COFFEE_TYPES.filter(t => t !== NO_COFFEE).map(t => <option key={t} value={t}>{t}</option>)}
                         </select>
                         <select
-                          value={milkIsFixedForCoffeeType(extraFormCoffeeType) ? NO_MILK : extraFormMilkType}
-                          disabled={milkIsFixedForCoffeeType(extraFormCoffeeType)}
+                          value={!extraFormCoffeeType ? '' : milkIsFixedForCoffeeType(extraFormCoffeeType) ? NO_MILK : extraFormMilkType}
+                          disabled={!extraFormCoffeeType || milkIsFixedForCoffeeType(extraFormCoffeeType)}
                           onChange={(e) => setExtraFormMilkType(e.target.value)}
                           className="flex-1 min-w-0 px-2 py-1.5 border border-gray-300 rounded text-sm disabled:opacity-50"
                         >
-                          {milkIsFixedForCoffeeType(extraFormCoffeeType) ? (
+                          {!extraFormCoffeeType ? (
+                            <option value="">—</option>
+                          ) : milkIsFixedForCoffeeType(extraFormCoffeeType) ? (
                             <option value={NO_MILK}>{NO_MILK}</option>
                           ) : (
                             MILK_TYPES.map(m => <option key={m} value={m}>{m}</option>)
@@ -3158,7 +3277,8 @@ export default function StaffRosterView({ departmentId, staffId }) {
                         </button>
                         <button
                           onClick={handleSubmitCoffeeExtra}
-                          className="flex-1 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition"
+                          disabled={!extraFormCoffeeType}
+                          className="flex-1 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           Add
                         </button>
@@ -3169,7 +3289,7 @@ export default function StaffRosterView({ departmentId, staffId }) {
                       onClick={handleOpenAddCoffeeExtra}
                       className="w-full flex items-center justify-center gap-1.5 px-3 py-2 border border-dashed border-gray-300 hover:border-gray-400 text-gray-600 hover:text-gray-800 text-sm font-medium rounded-lg transition"
                     >
-                      <Plus size={16} /> Add someone not on the roster (locum, visitor…)
+                      <Plus size={16} /> Add a coffee for today (staff, locum, visitor…)
                     </button>
                   )}
                 </div>
