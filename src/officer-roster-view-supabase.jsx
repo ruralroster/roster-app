@@ -6167,8 +6167,8 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                                 Can cover senior shifts (advanced trainee)
                               </label>
                             )}
-                            <label className="flex items-center gap-1.5 text-xs text-gray-600 mt-1" title="Leave requests: at max - 1 away, the person asking sees the leave calendar; over it, they must give a reason. Blank = no limit.">
-                              Most away on leave at once:
+                            <label className="flex items-center gap-1.5 text-xs text-gray-600 mt-1" title="Soft limit for leave requests: one short of it, the person asking sees the leave calendar; over it, they must give a reason. Blank = no limit. Set hard limits, and limits for all senior or junior staff, in Leave Requests > Leave limits.">
+                              Soft limit on leave at once:
                               <input
                                 key={`${rank.rule_id}-${rank.max_on_leave ?? ''}`}
                                 type="number"
@@ -6180,6 +6180,9 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                                 onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                                 className="w-20 px-2 py-0.5 border border-gray-300 rounded text-xs"
                               />
+                              <span className="text-gray-500">
+                                {rank.hard_max_on_leave != null ? `hard limit ${rank.hard_max_on_leave}` : 'no hard limit'} · more in Leave Requests › Leave limits
+                              </span>
                             </label>
                           </div>
                           <div className="flex gap-1 items-center">
@@ -6224,7 +6227,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
             {/* Leave Requests — staff ask in Settings > Leave; the email links here (?tab=leave). */}
             <div ref={leaveRequestsRef}>
               <CollapsibleSection title="Leave Requests" defaultOpen={openLeaveRequests}>
-                <LeaveRequestsPanel departmentId={departmentId} staff={refData.staff} staffRanks={refData.staffRanks} leaveTypes={refData.leaveTypes} />
+                <LeaveRequestsPanel departmentId={departmentId} staff={refData.staff} staffRanks={refData.staffRanks} leaveTypes={refData.leaveTypes} onRanksChanged={refreshStaffRanks} />
               </CollapsibleSection>
             </div>
 

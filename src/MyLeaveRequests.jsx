@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle, Loader } from 'lucide-react';
 import {
   getLeaveTypes,
-  getLeaveCounts,
+  getLeaveLimitCounts,
   getMyLeaveRequests,
   createLeaveRequest,
   withdrawMyLeaveRequest,
@@ -14,6 +14,8 @@ import {
   daysBetween,
   formatLeaveRange,
   LEAVE_STATUS_STYLES,
+  mergeLimitCounts,
+  isHardLimitError,
 } from './leavePlanning';
 
 const todayStr = () => {
@@ -22,10 +24,17 @@ const todayStr = () => {
 };
 
 // Settings > Leave (staff app): ask for leave, and see your requests.
-// If any requested day already has the rank's maximum - 1 away (approved
-// leave + other people's pending requests), the calendar of 3 weeks either
-// side appears so they can move their dates; over the maximum, they can
-// still send it, with a reason (migrations/2026-12-08_leave_requests.sql).
+// Limits are per rank and for all senior / all junior staff, each with a
+// soft and a hard limit (migrations/2026-12-13_leave_hard_soft_limits.sql);
+// the tightest one each day is used. If any requested day already has the
+// soft limit - 1 away (approved leave + other people's pending requests),
+// the calendar of 3 weeks either side appears so they can move their
+// dates; over the soft limit, they can still send it, with a reason. On a
+// day where the hard limit is already on approved leave they can't send it
+// (the database refuses it too) and are told to pick other dates or ask the
+// rostering officer, who can approve it with a reason.
+// `rank` is no longer needed (the counts go by the person); kept so old
+// callers still work.
 export default function MyLeaveRequests({ departmentId, staffId, rank }) {
   const [leaveTypes, setLeaveTypes] = useState([]);
   const [requests, setRequests] = useState([]);
@@ -69,20 +78,20 @@ export default function MyLeaveRequests({ departmentId, staffId, rank }) {
   // The counts for the 3-weeks-either-side window, refetched as the dates
   // change (a short pause first, so typing a date doesn't fire each key).
   useEffect(() => {
-    if (!datesValid || !countsTowardsCap || !rank) { setCounts([]); setCountsWindow(null); return; }
+    if (!datesValid || !countsTowardsCap || !staffId) { setCounts([]); setCountsWindow(null); return; }
     const win = leaveCalendarWindow(start, end);
     let cancelled = false;
     const t = setTimeout(async () => {
       setLoadingCounts(true);
-      const { data, error: countsError } = await getLeaveCounts(departmentId, rank, win.from, win.to, staffId);
+      const { data, error: countsError } = await getLeaveLimitCounts(departmentId, staffId, win.from, win.to);
       if (cancelled) return;
       setLoadingCounts(false);
       if (countsError) { setError(`Couldn't check who else is away: ${countsError.message}`); return; }
-      setCounts(data);
+      setCounts(mergeLimitCounts(data));
       setCountsWindow(win);
     }, 300);
     return () => { cancelled = true; clearTimeout(t); };
-  }, [departmentId, rank, staffId, start, end, datesValid, countsTowardsCap]);
+  }, [departmentId, staffId, start, end, datesValid, countsTowardsCap]);
 
   const assessment = useMemo(
     () => (countsWindow ? assessLeaveRequest(counts, start, end) : null),
@@ -94,10 +103,15 @@ export default function MyLeaveRequests({ departmentId, staffId, rank }) {
     ? requests.filter(r => (r.status === 'pending' || r.status === 'approved') && r.start_date <= end && r.end_date >= start)
     : [];
 
-  const needsReason = !!assessment?.overLimit;
+  const blocked = !!assessment?.blocked;
+  const needsReason = !!assessment?.overLimit && !blocked;
+  const worst = assessment?.worst;
+  const who = worst?.who || 'staff';
+  const softMax = worst?.max_on_leave ?? worst?.hard_max;
   const canSubmit = leaveTypeId && datesValid && !loadingCounts && overlapping.length === 0
+    && !blocked
     && (!needsReason || reason.trim().length > 0) && !submitting
-    && (!countsTowardsCap || !rank || countsWindow);
+    && (!countsTowardsCap || countsWindow);
 
   const handleCalendarDay = (day) => {
     setSent(null);
@@ -120,7 +134,12 @@ export default function MyLeaveRequests({ departmentId, staffId, rank }) {
       overLimitReason: needsReason ? reason : null,
     });
     setSubmitting(false);
-    if (createError) { setError(`Couldn't send your request: ${createError.message}`); return; }
+    if (createError) {
+      setError(isHardLimitError(createError)
+        ? `${createError.message.replace(/^Over the hard limit: /, 'Too many are already on approved leave: ')}`
+        : `Couldn't send your request: ${createError.message}`);
+      return;
+    }
     setSent({ start, end, type: leaveType?.name });
     setStart(''); setEnd(''); setNote(''); setReason(''); setLeaveTypeId(''); setPicking('start');
     load();
@@ -192,18 +211,20 @@ export default function MyLeaveRequests({ departmentId, staffId, rank }) {
         {loadingCounts && <p className="text-sm text-gray-500 mt-3 flex items-center gap-2"><Loader size={14} className="animate-spin" /> Checking who else is away…</p>}
 
         {assessment && !loadingCounts && assessment.hasLimit && !assessment.showCalendar && (
-          <p className="text-sm text-green-800 mt-3">There's room: at most {assessment.busiest?.away ?? 0} of the {assessment.max} allowed {rank}s are away on any of these days.</p>
+          <p className="text-sm text-green-800 mt-3">There's room on all of these days.</p>
         )}
 
         {assessment?.showCalendar && !loadingCounts && countsWindow && (
           <div className={`mt-4 p-4 rounded-lg border ${assessment.overLimit ? 'bg-red-50 border-red-300' : 'bg-amber-50 border-amber-300'}`}>
             <p className={`text-sm font-semibold ${assessment.overLimit ? 'text-red-800' : 'text-amber-900'}`}>
-              {assessment.overLimit
-                ? `Some of these days already have the maximum of ${assessment.max} ${rank}${assessment.max === 1 ? '' : 's'} away. Moving your dates gives it the best chance of approval.`
-                : `You'd take the last place on some of these days (${assessment.max} ${rank}${assessment.max === 1 ? '' : 's'} can be away at once).`}
+              {blocked
+                ? `On ${assessment.blockedDays.length === 1 ? 'one of these days' : `${assessment.blockedDays.length} of these days`}, the most ${who} who can be on leave at once (${worst.hard_max}) are already on approved leave, so this can't be sent. Choose other dates, or ask the rostering officer.`
+                : assessment.overLimit
+                  ? `Some of these days already have ${softMax} ${who} away, the most normally allowed. Moving your dates gives it the best chance of approval.`
+                  : `You'd take the last place on some of these days (${softMax} ${who} can be away at once).`}
             </p>
             <p className="text-xs text-gray-700 mt-1 mb-3">
-              Here's 3 weeks either side. Tap a day to start your request there, then tap its last day. You can still send it as it is.
+              Here's 3 weeks either side. Tap a day to start your request there, then tap its last day.{blocked ? '' : ' You can still send it as it is.'}
             </p>
             <LeaveCalendar
               from={countsWindow.from}
@@ -220,7 +241,7 @@ export default function MyLeaveRequests({ departmentId, staffId, rank }) {
 
         {needsReason && !loadingCounts && (
           <label className="block mt-4 text-sm">
-            <span className="block text-xs font-semibold text-red-800 uppercase mb-1">Reason (needed when over the maximum)</span>
+            <span className="block text-xs font-semibold text-red-800 uppercase mb-1">Reason (needed when over the limit)</span>
             <textarea value={reason} onChange={e => setReason(e.target.value)} rows={2} placeholder="e.g. my wedding; travel booked last year" className="w-full px-3 py-2 border border-red-300 rounded-lg" />
           </label>
         )}
