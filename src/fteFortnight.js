@@ -24,8 +24,10 @@ export function setFullTimeHoursPerWeek(hours) {
 }
 
 // A known pay fortnight start (Monday); every pay fortnight is 14 days on
-// from it. Same boundary as edRuleChecks' FORTNIGHT_ANCHOR.
-const PAY_FORTNIGHT_ANCHOR = '2026-06-08';
+// from it. Same boundary as edRuleChecks' FORTNIGHT_ANCHOR (change both
+// together). The Planner's FTE cap and FTE totals and the FTE allocation
+// report all split by it.
+export const PAY_FORTNIGHT_ANCHOR = '2026-06-08';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // { from, to } (YYYY-MM-DD) of the pay fortnight dateStr falls in.

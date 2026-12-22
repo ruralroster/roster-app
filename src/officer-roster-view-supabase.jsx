@@ -12,6 +12,7 @@ import { formatFairShare, goesWithOnCall, buildFairness, isCasual } from './fair
 import FairnessReport from './FairnessReport';
 import CallbacksReport from './CallbacksReport';
 import BusinessCaseReport from './BusinessCaseReport';
+import FteAllocationReport from './FteAllocationReport';
 import VariationsEmailSetting from './VariationsEmailSetting';
 import LeaveRequestsPanel from './LeaveRequestsPanel';
 import CalledInSetting from './CalledInSetting';
@@ -6470,6 +6471,12 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                 their Variation tab */}
             <CollapsibleSection title="Pay Variations">
               <CallbacksReport departmentId={departmentId} refreshKey={staffVersion} />
+            </CollapsibleSection>
+
+            {/* SMO / non-SMO FTE rostered per pay fortnight over a chosen
+                period — same sums as the Planner's FTE rostered box */}
+            <CollapsibleSection title="FTE allocation">
+              <FteAllocationReport departmentId={departmentId} departmentName={refData.department?.name} staff={refData.staff} rankRows={refData.staffRanks} refreshKey={staffVersion} />
             </CollapsibleSection>
 
             <CollapsibleSection title="Business case">
