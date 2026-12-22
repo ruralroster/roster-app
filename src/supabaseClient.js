@@ -2711,6 +2711,29 @@ export async function getDaysBooked(departmentId, fromStr, toStr, { includeLeave
   }
 }
 
+// Visitors on cards from fromStr to toStr with the card's date and hours,
+// for the FTE totals (fteAllocation.js): [{ date, role, start_time,
+// end_time }]. role is 'consultant' / 'registrar' for a district doctor DR
+// App booked on, NULL for a visitor in a place of their own.
+export async function getVisitorHours(departmentId, fromStr, toStr) {
+  try {
+    const { data, error } = await supabase
+      .from('theatre_activity_visitors')
+      .select('role, theatre_activities!inner(date, start_time, end_time)')
+      .eq('department_id', departmentId)
+      .gte('theatre_activities.date', fromStr)
+      .lte('theatre_activities.date', toStr);
+    if (error) throw error;
+    return {
+      data: (data || []).map(v => ({ role: v.role, date: v.theatre_activities?.date, start_time: v.theatre_activities?.start_time, end_time: v.theatre_activities?.end_time })),
+      error: null,
+    };
+  } catch (err) {
+    console.error('getVisitorHours error:', err);
+    return { data: [], error: err };
+  }
+}
+
 // The Day view's on-call pickers: dutyKey -> staffId -> rank score
 // (dutyRankScore: a specialist type among the people who can do it; a
 // common one on what's left of their share of all on call). Lower = more due.
