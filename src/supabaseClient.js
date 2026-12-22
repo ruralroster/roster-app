@@ -9,6 +9,7 @@ import { gradeForSection, GRADE_LABEL } from './staffGrade';
 import { isEligibleForOffer, offerIsFilled } from './offerEligibility';
 import { findActiveOnCalls, findOvertimeShifts } from './callbackUtils';
 import { bestJobForNewCard, jobForImportedShift } from './plannerUtils';
+import { makeCardActivityLookup } from './cardActivity';
 import { buildFairness, activitySkillMap, dutyRankScore, isCasual, exposureKey as fairnessKey } from './fairness';
 import { missingRolesForCard, classifyDayStatus } from './volunteerUtils';
 
@@ -1371,8 +1372,8 @@ export async function getStaffAssignmentsForDateRange(staffId, fromDate, toDate)
 
 // Same week of assignments as getStaffAssignmentsForWeek, but with each row
 // annotated with `activity_name` — staff_assignments has no activity_id of
-// its own, so it's resolved by matching date + location_id against
-// theatre_activities, the same join used for case-mix exposure elsewhere.
+// its own, so it comes from the booking's own card (cardActivity.js), the
+// same lookup the case-mix report uses.
 // Also includes this staff member's on-call duty_assignments for the week
 // (tagged `kind: 'duty'` so buildAssignmentsIcs in icsExport.js renders
 // them without a shift/location/role, using each duty type's own
@@ -1397,7 +1398,7 @@ export async function getStaffWeekScheduleForExport(staffId, departmentId, weekS
         .order('date'),
       supabase
         .from('theatre_activities')
-        .select('date, location_id, activity_types(name)')
+        .select('theatre_activity_id, date, location_id, activity_types(name)')
         .eq('department_id', departmentId)
         .gte('date', startStr)
         .lte('date', endStr),
@@ -1419,15 +1420,12 @@ export async function getStaffWeekScheduleForExport(staffId, departmentId, weekS
     if (dutyRes.error) throw dutyRes.error;
     if (dutyTypesRes.error) throw dutyTypesRes.error;
 
-    const activityByKey = new Map();
-    (theatreRes.data || []).forEach(ta => {
-      activityByKey.set(`${ta.date}|${ta.location_id}`, ta.activity_types?.name || null);
-    });
+    const activityNameOf = makeCardActivityLookup(theatreRes.data, ta => ta.activity_types?.name || null);
 
     // A shift spanning two session cards is two rows — one calendar event.
     const enriched = dedupeAssignmentsByShift(assignRes.data).map(a => ({
       ...a,
-      activity_name: activityByKey.get(`${a.date}|${a.location_id}`) || null,
+      activity_name: activityNameOf(a) || null,
     }));
 
     const dutyTypeByKey = new Map((dutyTypesRes.data || []).map(dt => [dt.key, dt]));
@@ -2489,7 +2487,7 @@ export async function deleteStaffRank(ruleId) {
 
 // Shared 12-month rolling lookup: staff assignments joined to the activity
 // they were worked against (staff_assignments has no activity_id of its own —
-// it's derived by matching date + location_id + shift_id against theatre_activities).
+// it comes from the booking's own card, theatre_activity_id; see cardActivity.js).
 async function getCaseMixRawData(departmentId, asOfDate) {
   const endDate = asOfDate ? new Date(asOfDate) : new Date();
   const endStr = toLocalDateStr(endDate);
@@ -2511,13 +2509,13 @@ async function getCaseMixRawData(departmentId, asOfDate) {
       .order('name'),
     supabase
       .from('staff_assignments')
-      .select('staff_id, date, location_id, shift_id, leave_code, place_id, on_call')
+      .select('staff_id, date, location_id, shift_id, leave_code, place_id, on_call, theatre_activity_id')
       .eq('department_id', departmentId)
       .gte('date', startStr)
       .lte('date', endStr),
     supabase
       .from('theatre_activities')
-      .select('date, location_id, activity_id')
+      .select('theatre_activity_id, date, location_id, activity_id')
       .eq('department_id', departmentId)
       .gte('date', startStr)
       .lte('date', endStr),
@@ -2530,15 +2528,10 @@ async function getCaseMixRawData(departmentId, asOfDate) {
   if (assignmentsRes.error) throw assignmentsRes.error;
   if (theatreRes.error) throw theatreRes.error;
 
-  // Keyed by date + location only (not shift_id): each staff member now picks
-  // their own shift (Whole Day / Half Day / Night) independently of the
-  // theatre activity's own nominal shift_id, so matching on shift_id here
-  // would silently miss any assignment that isn't on the activity's default
-  // shift — which is now the common case, not the exception.
-  const activityByKey = new Map();
-  (theatreRes.data || []).forEach(ta => {
-    activityByKey.set(`${ta.date}|${ta.location_id}`, ta.activity_id);
-  });
+  // By the booking's own card, not date + location: a location can hold
+  // two cards with different activities on one day, and matching on the
+  // place credited everyone there with whichever card was read last.
+  const activityOf = makeCardActivityLookup(theatreRes.data);
 
   const totalShiftsByStaff = new Map();
   const weekendShiftsByStaff = new Map();
@@ -2575,7 +2568,7 @@ async function getCaseMixRawData(departmentId, asOfDate) {
       if (isWeekendDate(a.date)) weekendShiftsByStaff.set(a.staff_id, (weekendShiftsByStaff.get(a.staff_id) || 0) + 1);
     }
 
-    const activityId = activityByKey.get(`${a.date}|${a.location_id}`);
+    const activityId = activityOf(a);
     if (!activityId) return;
     const exposureKey = `${shiftKey}|${activityId}`;
     if (countedExposure.has(exposureKey)) return;
