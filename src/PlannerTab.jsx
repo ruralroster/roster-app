@@ -99,7 +99,12 @@ const placeOfferRole = (place) =>
   : place.grade === 'senior' ? 'consultant' : 'registrar';
 const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-export default function PlannerTab({ departmentId, refData, onWeekTemplatesChange, singleDate = null, onSingleDateChange }) {
+export default function PlannerTab({ departmentId, refData, onWeekTemplatesChange, singleDate = null, onSingleDateChange, onOpenSettings }) {
+  // A settings page named in a hint: a link that opens it when the officer
+  // view passes onOpenSettings, plain text otherwise.
+  const settingsLink = (pageId, label) => (onOpenSettings
+    ? <button type="button" onClick={() => onOpenSettings(pageId)} className="font-semibold text-blue-600 hover:underline">{label}</button>
+    : <span className="font-semibold">{label}</span>);
   const singleDay = !!singleDate;
   const [weekStart, setWeekStart] = useState(() => getMondayOfWeek(new Date()));
   const [weeksShown, setWeeksShown] = useState(1);
@@ -1385,7 +1390,7 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
       {mode === 'layout' && (
         <div className="bg-white rounded-lg shadow-sm p-4 mb-4">
           {activeJobs.length === 0 ? (
-            <p className="text-sm text-gray-600">No jobs yet — add them in Settings → Locations &amp; Activities → Jobs (Planner).</p>
+            <p className="text-sm text-gray-600">No jobs yet — add them in {settingsLink('jobs', 'Settings → Jobs (Planner)')}.</p>
           ) : (
             <>
               <p className="text-xs text-gray-600 mb-2">
@@ -1421,7 +1426,7 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="w-20 text-[11px] font-semibold text-gray-500 uppercase">Meetings</span>
                   {meetingTypes.length === 0 ? (
-                    <span className="text-xs text-gray-500">Add teaching and other meetings in Settings → Locations &amp; Activities → Meetings.</span>
+                    <span className="text-xs text-gray-500">Add teaching and other meetings in {settingsLink('meetings', 'Settings → Meetings')}.</span>
                   ) : meetingTypes.map(t => {
                     const on = t.meeting_type_id === selectedMeetingTypeId;
                     return (

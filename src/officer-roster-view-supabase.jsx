@@ -23,6 +23,8 @@ import RosterExcelImportTab from './RosterExcelImportTab';
 import useScreenTime from './useScreenTime';
 import RosterExcelExportTab from './RosterExcelExportTab';
 import CollapsibleSection from './CollapsibleSection';
+import SettingsPanel, { SettingsPageContext } from './SettingsPanel';
+import { SettingsHome, SettingsPageHeader } from './SettingsHome';
 import ChangePassword from './ChangePassword';
 import TwoFactorSettings from './TwoFactorSettings';
 import NotificationSettings from './NotificationSettings';
@@ -168,6 +170,10 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
   // ?tab=leave (the leave request email's link) opens Settings at Leave Requests.
   const [openLeaveRequests] = useState(() => new URLSearchParams(window.location.search).get('tab') === 'leave');
   const [activeTab, setActiveTab] = useState(openLeaveRequests ? 'settings' : 'calendar');
+  // The open Settings page (an id from settingsNav.js), or null for the
+  // Settings front page.
+  const [settingsPage, setSettingsPage] = useState(openLeaveRequests ? 'leave-requests' : null);
+  const openSettingsPage = (pageId) => { setSettingsPage(pageId); setActiveTab('settings'); };
   const leaveRequestsRef = useRef(null);
   useEffect(() => {
     if (!openLeaveRequests) return;
@@ -3063,6 +3069,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
             refData={rosterRefData}
             singleDate={selectedDate}
             onSingleDateChange={setSelectedDate}
+            onOpenSettings={openSettingsPage}
           />
         </div>
       );
@@ -3074,6 +3081,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
           departmentId={departmentId}
           refData={rosterRefData}
           onWeekTemplatesChange={(weekTemplates) => setRefData(prev => ({ ...prev, weekTemplates }))}
+          onOpenSettings={openSettingsPage}
         />
       );
     }
@@ -4246,7 +4254,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
               })()}
 
               {refData.dutyTypes.filter(d => d.active !== false).length === 0 ? (
-                <p className="text-sm text-gray-500">No duty types configured — add one in Settings → Duty Types.</p>
+                <p className="text-sm text-gray-500">No duty types configured — add one in Settings → On-call and duty types.</p>
               ) : (
                 <div className="grid grid-cols-2 gap-4">
                   {refData.dutyTypes.filter(d => d.active !== false).map(dutyType => (
@@ -4385,7 +4393,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                       </div>
                       {assignableShifts.length === 0 && (
                         <p className="text-xs text-gray-500 mt-2">
-                          No shifts configured — add one in Settings → Shift Management.
+                          No shifts configured — add one in Settings → Advanced → Shifts.
                         </p>
                       )}
                       <button onClick={() => setPendingAssignment(null)} className="mt-2 text-xs text-gray-500 hover:text-gray-700">
@@ -4920,8 +4928,11 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
     if (activeTab === 'settings') {
       return (
         <div className="p-4">
+          <SettingsPageContext.Provider value={settingsPage}>
           <div className="max-w-3xl mx-auto">
-            <h1 className="text-2xl font-bold text-gray-900 mb-6">Settings</h1>
+            {settingsPage
+              ? <SettingsPageHeader sectionId={settingsPage} onBack={() => setSettingsPage(null)} />
+              : <h1 className="text-2xl font-bold text-gray-900 mb-6">Settings</h1>}
 
             {error && (
               <div className="mb-6 p-3 bg-red-50 border border-red-300 rounded-lg flex gap-2 items-start">
@@ -4930,8 +4941,17 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
               </div>
             )}
 
-            {/* My Account Group — self-service password + 2FA, same as staff's Security tab */}
-            <CollapsibleSection title="My Account">
+            {/* Settings front page: every page, grouped and searchable
+                (settingsNav.js). Each page below shows only when open. */}
+            {!settingsPage && (
+              <SettingsHome
+                conditions={{ edRules: refData.department?.roster_import_format === 'ed' }}
+                onOpen={setSettingsPage}
+              />
+            )}
+
+            {/* My Account — self-service password + 2FA, same as staff's Security tab */}
+            <SettingsPanel id="my-account">
               <div className="space-y-6">
                 {/* A super admin viewing a department has no staff row in it */}
                 {staffId && (
@@ -4945,12 +4965,10 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                 <ChangePassword />
                 <TwoFactorSettings />
               </div>
-            </CollapsibleSection>
+            </SettingsPanel>
 
-            {/* Department Group — Department Settings, Session Times */}
-            <CollapsibleSection title="Department">
             {/* Department Settings Section */}
-            <CollapsibleSection title="Department Settings">
+            <SettingsPanel id="department-details">
               <label className="block text-xs font-semibold text-gray-600 uppercase mb-2">Pay Centre Number</label>
               <div className="flex gap-2">
                 <input
@@ -4969,14 +4987,14 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                 </button>
               </div>
               <p className="text-xs text-gray-500 mt-2">Printed in the header row of the payroll Excel export.</p>
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Session Times Section — Morning/Afternoon/Night boundaries
                 used to group cards into the Day view's Allocations
                 sections and the staff coffee-order filters (see
                 shiftSessionUtils.js). Defaults match every department's
                 current behavior until edited here. */}
-            <CollapsibleSection title="Session Times">
+            <SettingsPanel id="session-times">
               <p className="text-xs text-gray-500 mb-3">
                 Controls which "Allocations" section a shift's hours fall under in the Day view, and the coffee-order session filters. A gap between two windows (e.g. Morning ending before Afternoon starts) belongs to neither.
               </p>
@@ -5044,13 +5062,10 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
               >
                 {savingSessionTimes ? 'Saving...' : 'Save'}
               </button>
-            </CollapsibleSection>
-            </CollapsibleSection>
+            </SettingsPanel>
 
-            {/* Locations & Activities Group — Locations, Activities */}
-            <CollapsibleSection title="Locations & Activities">
             {/* Locations Section */}
-            <CollapsibleSection title="Locations">
+            <SettingsPanel id="locations">
               {error && (
                 <div className="mb-4 p-3 bg-red-50 border border-red-300 rounded-lg flex gap-2 items-start">
                   <AlertCircle size={18} className="text-red-600 flex-shrink-0 mt-0.5" />
@@ -5207,10 +5222,10 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                   </div>
                 ))}
               </div>
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Activities Section */}
-            <CollapsibleSection title="Activities">
+            <SettingsPanel id="activities">
               <div className="flex gap-2 mb-4">
                 <input
                   type="text"
@@ -5301,11 +5316,11 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                   </div>
                 ))}
               </div>
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Jobs Section — the Planner tab's palette: location + activity
                 + hours, and the places each job needs. */}
-            <CollapsibleSection title="Jobs (Planner)">
+            <SettingsPanel id="jobs">
               <PlannerJobsSettings
                 departmentId={departmentId}
                 locations={refData.locations}
@@ -5313,25 +5328,21 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                 activitiesAllowedAtLocation={activitiesAllowedAtLocation}
                 advancedSkills={refData.advancedSkills}
               />
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Meetings Section — teaching and the like: reminders only,
                 laid out on a day in the Planner. */}
-            <CollapsibleSection title="Meetings">
+            <SettingsPanel id="meetings">
               <MeetingTypesSettings
                 departmentId={departmentId}
                 locations={refData.locations}
                 staff={refData.staff}
                 rankRows={refData.staffRanks}
               />
-            </CollapsibleSection>
-            </CollapsibleSection>
+            </SettingsPanel>
 
-            {/* Shifts & Rules Group — Shifts, Shift Pattern Rules, Duty
-                Types, Leave Types, Advanced Skill */}
-            <CollapsibleSection title="Shifts & Rules">
             {/* Shifts Section */}
-            <CollapsibleSection title="Shifts">
+            <SettingsPanel id="shifts">
               <div className="mb-6 p-4 bg-blue-50 rounded-lg">
                 <div className="grid grid-cols-2 gap-3 mb-3">
                   <input
@@ -5478,12 +5489,12 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                   </div>
                 ))}
               </div>
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Shift Pattern Rules Section */}
-            <CollapsibleSection title="Shift Pattern Rules">
+            <SettingsPanel id="shift-pattern-rules">
               <ShiftPatternRulesUI departmentId={departmentId} shifts={refData.shifts} />
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Duty Types Section — configures the dropdowns shown in the Day
                 view's Duty Assignments panel. A single-specialty department
@@ -5492,7 +5503,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                 Anaesthetics — the same person can be picked for more than
                 one to represent covering a combination); a full ED wants
                 First/Second On Call plus separate Tox and Paeds slots. */}
-            <CollapsibleSection title="Duty Types">
+            <SettingsPanel id="duty-types">
               <div className="mb-6 p-4 bg-orange-50 rounded-lg">
                 <div className="grid grid-cols-2 gap-3 mb-3">
                   <input
@@ -5680,10 +5691,10 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                   </div>
                 ))}
               </div>
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Leave Types Section */}
-            <CollapsibleSection title="Leave Types">
+            <SettingsPanel id="leave-types">
               <div className="grid grid-cols-2 gap-2 mb-4">
                 <input
                   type="text"
@@ -5769,14 +5780,14 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                   <p className="text-sm text-gray-500">No leave types yet — add one above.</p>
                 )}
               </div>
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Advanced Skill Section — the configurable Advanced
                 Skill list used to tag staff (Staff and Availability tab)
                 and to restrict who's offered for an Activity/Duty Type
                 slot (the "Skills" button on each, in Locations &
                 Activities/Duty Types). */}
-            <CollapsibleSection title="Advanced Skill">
+            <SettingsPanel id="advanced-skills">
               <div className="flex gap-2 mb-4">
                 <input
                   type="text"
@@ -5860,18 +5871,14 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                   <p className="text-sm text-gray-500">No advanced skills yet — add one above.</p>
                 )}
               </div>
-            </CollapsibleSection>
-            </CollapsibleSection>
+            </SettingsPanel>
 
-            {/* Rostering Tools Group — Week Templates, Excel Roster
-                Import, Excel Roster Export */}
-            <CollapsibleSection title="Rostering Tools">
 
             {/* Week Templates Section — the "what has to happen every
                 week" skeleton (locations + activities per day-of-week, no
                 staff) applied to a specific week from the Calendar tab,
                 which then colours red if a required slot goes unfilled. */}
-            <CollapsibleSection title="Week Templates">
+            <SettingsPanel id="week-templates">
               <div className="mb-6 p-4 bg-purple-50 rounded-lg">
                 <div className="flex gap-2">
                   <input
@@ -6035,12 +6042,12 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                   )}
                 </div>
               )}
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Excel Roster Import Section — see rosterExcelImport.js for
                 what's covered (SMO/Consultant, Registrar/RMO, Intern) and
                 what's deliberately not (Locums, the Standby/AF summary). */}
-            <CollapsibleSection title="Excel Roster Import">
+            <SettingsPanel id="excel-import">
               <RosterExcelImportTab
                 departmentId={departmentId}
                 department={refData.department}
@@ -6054,14 +6061,14 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                 isSuperAdmin={isSuperAdmin}
                 onDepartmentChanged={(patch) => setRefData(prev => ({ ...prev, department: { ...prev.department, ...patch } }))}
               />
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Excel Roster Export — the reverse direction: downloads one
                 or more consecutive weeks of the live roster as an .xlsx.
                 See RosterExcelExportTab.jsx / rosterExcelExport.js /
                 fetchRosterExportWeek for what it does and doesn't try to
                 reproduce from the original source file's layout. */}
-            <CollapsibleSection title="Excel Roster Export">
+            <SettingsPanel id="excel-export">
               <RosterExcelExportTab
                 departmentId={departmentId}
                 staffList={refData.staff}
@@ -6069,16 +6076,12 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                 activities={refData.activities}
                 leaveTypes={refData.leaveTypes}
               />
-            </CollapsibleSection>
-            </CollapsibleSection>
+            </SettingsPanel>
 
-            {/* Staff & Contacts Group — Ranks, Staff and
-                Availability, Staff Activity Profiles, Staff Accounts, Phone Book */}
-            <CollapsibleSection title="Staff & Contacts" defaultOpen={openLeaveRequests}>
             {/* Ranks Section — a prerequisite for adding staff at all (see
                 migrations/2026-08-31_staff_ranks.sql): a staff member's rank
                 must match one of this department's own configured ranks. */}
-            <CollapsibleSection title="Ranks">
+            <SettingsPanel id="ranks">
               {rankError && (
                 <div className="mb-4 p-3 bg-red-50 border border-red-300 rounded-lg flex gap-2 items-start">
                   <AlertCircle size={18} className="text-red-600 flex-shrink-0 mt-0.5" />
@@ -6223,28 +6226,28 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                   ))}
                 </div>
               )}
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Leave Requests — staff ask in Settings > Leave; the email links here (?tab=leave). */}
             <div ref={leaveRequestsRef}>
-              <CollapsibleSection title="Leave Requests" defaultOpen={openLeaveRequests}>
+              <SettingsPanel id="leave-requests">
                 <LeaveRequestsPanel departmentId={departmentId} staff={refData.staff} staffRanks={refData.staffRanks} leaveTypes={refData.leaveTypes} onRanksChanged={refreshStaffRanks} />
-              </CollapsibleSection>
+              </SettingsPanel>
             </div>
 
             {/* Staff and Availability Section */}
-            <CollapsibleSection title="Staff and Availability">
+            <SettingsPanel id="staff-availability">
               <StaffAvailabilityTab departmentId={departmentId} staffList={refData.staff} leaveTypes={refData.leaveTypes} advancedSkills={refData.advancedSkills} staffRanks={refData.staffRanks} onStaffChanged={refreshStaffList} />
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Staff Profiles Section */}
-            <CollapsibleSection title="Staff Activity Profiles">
+            <SettingsPanel id="staff-activity-profiles">
               <StaffProfilesTab departmentId={departmentId} refreshKey={staffVersion} />
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Pay variations: where they go (the ESO) and who may be
                 called in when not on call. */}
-            <CollapsibleSection title="Pay Variations">
+            <SettingsPanel id="pay-variations" heading="Setup">
               <VariationsEmailSetting
                 departmentId={departmentId}
                 current={refData.department?.variations_email}
@@ -6258,14 +6261,14 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                   ? { ...prev, department: change.department }
                   : { ...prev, staff: prev.staff.map(st => (st.staff_id === change.staffId ? { ...st, can_be_called_in: change.can_be_called_in } : st)) }))}
               />
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Staff Accounts Section */}
-            <CollapsibleSection title="Staff Accounts">
+            <SettingsPanel id="staff-accounts">
               <StaffAccountsTab departmentId={departmentId} refreshKey={staffVersion} staffRanks={refData.staffRanks} />
-            </CollapsibleSection>
+            </SettingsPanel>
 
-            <CollapsibleSection title="Phone Book">
+            <SettingsPanel id="phone-book">
               {/* Coffee Place — separate from the general numbers list
                   below: the Coffee Orders modal looks this up directly to
                   build its "text the order" link. */}
@@ -6451,37 +6454,33 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                   </div>
                 ))}
               </div>
-            </CollapsibleSection>
-            </CollapsibleSection>
+            </SettingsPanel>
 
-            {/* Reports & Compliance Group — Case Mix Report,
-                On-Call & Weekend Fairness, Pay Variations, Rule Violations */}
-            <CollapsibleSection title="Reports & Compliance">
             {/* Case Mix Report Section */}
-            <CollapsibleSection title="Case Mix Report">
+            <SettingsPanel id="case-mix">
               <CaseMixReport departmentId={departmentId} refreshKey={staffVersion} />
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* On-Call / Weekend Fairness Section */}
-            <CollapsibleSection title="On-Call & Weekend Fairness">
+            <SettingsPanel id="fairness">
               <FairnessReport departmentId={departmentId} refreshKey={staffVersion} />
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Pay variations (callbacks + overtime) staff recorded from
                 their Variation tab */}
-            <CollapsibleSection title="Pay Variations">
+            <SettingsPanel id="pay-variations" heading="Variations report">
               <CallbacksReport departmentId={departmentId} refreshKey={staffVersion} />
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* SMO / non-SMO FTE rostered per pay fortnight over a chosen
                 period — same sums as the Planner's FTE rostered box */}
-            <CollapsibleSection title="FTE allocation">
+            <SettingsPanel id="fte-allocation">
               <FteAllocationReport departmentId={departmentId} departmentName={refData.department?.name} staff={refData.staff} rankRows={refData.staffRanks} refreshKey={staffVersion} />
-            </CollapsibleSection>
+            </SettingsPanel>
 
-            <CollapsibleSection title="Business case">
+            <SettingsPanel id="business-case">
               <BusinessCaseReport departmentId={departmentId} departmentName={refData.department?.name} />
-            </CollapsibleSection>
+            </SettingsPanel>
 
             {/* Rule Violations Section — ED-specific hard scheduling rules
                 (see edRuleChecks.js), gated on this department actually
@@ -6490,7 +6489,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                 confirmed 2026-09-01 these rules are department-specific,
                 not generic). */}
             {refData.department?.roster_import_format === 'ed' && (
-              <CollapsibleSection title="Rule Violations">
+              <SettingsPanel id="rule-violations">
                 <RuleViolationsReport
                   departmentId={departmentId}
                   state={ruleCheckState}
@@ -6504,9 +6503,8 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                     setActiveTab('day');
                   }}
                 />
-              </CollapsibleSection>
+              </SettingsPanel>
             )}
-            </CollapsibleSection>
 
             {investigatingViolation && (
               <InvestigateViolationModal
@@ -6527,6 +6525,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
               />
             )}
           </div>
+          </SettingsPageContext.Provider>
         </div>
       );
     }
@@ -6770,7 +6769,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
               )}
 
               {refData.advancedSkills.length === 0 ? (
-                <p className="text-sm text-gray-500">No advanced skills configured yet — add some under Staff Filters -&gt; Advanced Skill in Settings.</p>
+                <p className="text-sm text-gray-500">No advanced skills configured yet — add some in Settings → Staff → Advanced skills.</p>
               ) : activitiesHere.length === 0 ? (
                 <p className="text-sm text-gray-500">No activities are usable at this location yet.</p>
               ) : (
@@ -6840,7 +6839,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
               )}
 
               {refData.advancedSkills.length === 0 ? (
-                <p className="text-sm text-gray-500">No advanced skills configured yet — add some under Staff Filters -&gt; Advanced Skill in Settings.</p>
+                <p className="text-sm text-gray-500">No advanced skills configured yet — add some in Settings → Staff → Advanced skills.</p>
               ) : (
                 <div className="grid grid-cols-2 gap-4">
                   <div>
@@ -7008,7 +7007,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
               )}
 
               {refData.advancedSkills.length === 0 ? (
-                <p className="text-sm text-gray-500">No advanced skills configured yet — add some under Staff Filters -&gt; Advanced Skill in Settings.</p>
+                <p className="text-sm text-gray-500">No advanced skills configured yet — add some in Settings → Staff → Advanced skills.</p>
               ) : (
                 <div className="grid grid-cols-2 gap-4">
                   <div>
@@ -7126,7 +7125,11 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
             document.body
           )}
           <button
-            onClick={() => setActiveTab('settings')}
+            onClick={() => {
+              // Tapping Settings again goes back to its front page.
+              if (activeTab === 'settings') setSettingsPage(null);
+              setActiveTab('settings');
+            }}
             className={`flex-1 py-4 text-center transition ${
               activeTab === 'settings' ? 'text-blue-600 border-t-2 border-blue-600' : 'text-gray-600 hover:text-gray-900'
             }`}
