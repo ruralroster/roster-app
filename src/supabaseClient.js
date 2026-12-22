@@ -2157,6 +2157,24 @@ export async function getCoffeeOrderAdjustments(departmentId, date) {
   }
 }
 
+// The department's active staff, for the name dropdown in the Coffee
+// popup's "Add a coffee for today" form: only what that form needs (name,
+// rank and saved coffee order), not whole staff rows.
+export async function getCoffeeStaffChoices(departmentId) {
+  try {
+    const { data, error } = await supabase
+      .from('staff')
+      .select('staff_id, name, rank, coffee_order, active')
+      .eq('department_id', departmentId)
+      .eq('active', true)
+      .order('name');
+    return { data: data || [], error };
+  } catch (err) {
+    console.error('getCoffeeStaffChoices error:', err);
+    return { data: [], error: err };
+  }
+}
+
 // Visitors (visiting surgeons, dentists) on the Planner's cards for one day,
 // with their card's hours — the Coffee flag counts the ones working a session
 // that needs coffee.
