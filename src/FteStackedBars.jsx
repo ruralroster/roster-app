@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
+import FteBarBreakdown from './FteBarBreakdown';
 import { fteText, periodLabel, fteUnit } from './fteAllocation';
 
 // One group's FTE (SMO or non-SMO) per pay fortnight (or week) as stacked bars: staff
 // at the bottom, locum above, leave on top. Leave is drawn faint and dashed
 // when it isn't in the totals. A dashed line marks the group's FTE on
-// staff. Plain SVG (the app has no chart library).
+// staff. Plain SVG (the app has no chart library). Tapping or clicking a
+// bar opens a pop-up with its breakdown (FteBarBreakdown); in the app only.
 
 const SEGMENTS = [
   { key: 'staff', label: 'Staff', color: '#257de0' },
@@ -14,6 +16,8 @@ const SEGMENTS = [
 
 export default function FteStackedBars({ periods, group, label, includeLeave }) {
   const per = fteUnit(periods[0]?.unit).label;
+  const [openFrom, setOpenFrom] = useState(null);
+  const openPeriod = periods.find(p => p.from === openFrom) || null;
   const width = Math.max(400, periods.length * 56 + 60);
   const height = 244;
   const pad = { top: 40, right: 12, bottom: 40, left: 36 };
@@ -73,10 +77,20 @@ export default function FteStackedBars({ periods, group, label, includeLeave }) 
             const tip = `${periodLabel(p)}${p.partial ? ` (part, ${p.days} days)` : ''}\nStaff ${fteText(f.staff)} · Locum ${fteText(f.locum)} · Leave ${fteText(f.leave)}${includeLeave ? '' : ' (not in total)'}\nTotal ${fteText(f.total)}`;
             const shownTop = f.staff + f.locum + f.leave;
             return (
-              <g key={p.from}>
+              <g
+                key={p.from}
+                onClick={() => setOpenFrom(p.from)}
+                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpenFrom(p.from); } }}
+                role="button"
+                tabIndex={0}
+                aria-label={`${periodLabel(p)}: ${label} ${fteText(f.total)} FTE. Show breakdown`}
+                style={{ cursor: 'pointer', outline: 'none' }}
+              >
                 <title>{tip}</title>
-                {/* A hit area the height of the plot, for the tooltip. */}
-                <rect x={pad.left + slot * i} y={pad.top} width={slot} height={plotH} fill="transparent" />
+                {/* A hit area the full height of the plot and the width of the
+                    slot, for the tooltip and so a tap anywhere above or on
+                    the bar opens it. */}
+                <rect x={pad.left + slot * i} y={pad.top} width={slot} height={plotH} fill={openFrom === p.from ? '#eff6ff' : 'transparent'} />
                 {SEGMENTS.map(s => {
                   const v = f[s.key];
                   if (!(v > 0)) return null;
@@ -105,6 +119,9 @@ export default function FteStackedBars({ periods, group, label, includeLeave }) 
           <line x1={pad.left} x2={width - pad.right} y1={y(0)} y2={y(0)} stroke="#9ca3af" strokeWidth="1" />
         </svg>
       </div>
+      {openPeriod && (
+        <FteBarBreakdown period={openPeriod} group={group} label={label} includeLeave={includeLeave} onClose={() => setOpenFrom(null)} />
+      )}
     </figure>
   );
 }

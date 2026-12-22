@@ -97,7 +97,7 @@ export function printReportDocument(node, title) {
   const styles = [...document.querySelectorAll('link[rel="stylesheet"], style')].map(el => el.outerHTML).join('\n');
   win.document.open();
   win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>${styles}
-<style>body{background:#fff;padding:24px;font-family:system-ui,sans-serif} @page{size:A4 landscape;margin:12mm} figure,table{break-inside:avoid}</style>
+<style>body{background:#fff;padding:24px;font-family:system-ui,sans-serif} @page{size:A4 landscape;margin:12mm} figure,table{break-inside:avoid} [data-no-export]{display:none !important}</style>
 </head><body>${node.innerHTML}</body></html>`);
   win.document.close();
   win.focus();
