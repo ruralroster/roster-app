@@ -1,4 +1,5 @@
-// FTE allocation, split SMO / non-SMO, per pay fortnight. One function
+// FTE allocation, split SMO / non-SMO, per pay fortnight or per week (the
+// user picks; pay fortnights by default). One function
 // feeds both the Planner's "FTE rostered" box (Fill step) and the FTE
 // allocation report (Settings > Reports & Compliance), so the two always
 // agree. Pure, so it can be unit tested.
@@ -53,22 +54,45 @@ export function fteGroupFor(staff, rankRows) {
 // A visitor: { role } — 'registrar' is a junior place, anything else senior.
 export const fteGroupForVisitor = (visitor) => (visitor?.role === 'registrar' ? 'nonSmo' : 'smo');
 
-// The pay fortnights from fromStr to toStr, each clipped to that range:
-// [{ from, to, fortnightFrom, fortnightTo, days, partial }].
-export function payFortnightsBetween(fromStr, toStr) {
+// How the totals are split. Weeks run Monday to Sunday, the same weekday
+// as the pay fortnight anchor (and the Planner's weeks), so two weeks make
+// one pay fortnight and the week figures add up to the fortnight's.
+export const FTE_UNITS = {
+  fortnight: { key: 'fortnight', days: 14, label: 'pay fortnight', plural: 'pay fortnights', title: 'Pay fortnight', whole: 'Whole pay fortnights' },
+  week: { key: 'week', days: 7, label: 'week', plural: 'weeks', title: 'Week', whole: 'Whole weeks' },
+};
+export const fteUnit = (unit) => FTE_UNITS[unit] || FTE_UNITS.fortnight;
+
+// { from, to } of the pay fortnight or week dateStr falls in.
+export function unitRange(dateStr, unit = 'fortnight') {
+  const fortnight = payFortnightRange(dateStr);
+  if (fteUnit(unit).key === 'fortnight') return fortnight;
+  const second = addDays(fortnight.from, 7);
+  return dateStr >= second ? { from: second, to: fortnight.to } : { from: fortnight.from, to: addDays(fortnight.from, 6) };
+}
+
+// The pay fortnights (or weeks) from fromStr to toStr, each clipped to that
+// range: [{ from, to, unitFrom, unitTo, fortnightFrom, fortnightTo, days,
+// partial, unit }]. fortnightFrom / fortnightTo is always the whole pay
+// fortnight the period sits in, which leave days average over.
+export function periodsBetween(fromStr, toStr, unit = 'fortnight') {
+  const u = fteUnit(unit);
   const out = [];
   if (!fromStr || !toStr || fromStr > toStr) return out;
-  let { from: fortnightFrom, to: fortnightTo } = payFortnightRange(fromStr);
-  while (fortnightFrom <= toStr) {
-    const from = fromStr > fortnightFrom ? fromStr : fortnightFrom;
-    const to = toStr < fortnightTo ? toStr : fortnightTo;
+  let { from: unitFrom, to: unitTo } = unitRange(fromStr, u.key);
+  while (unitFrom <= toStr) {
+    const from = fromStr > unitFrom ? fromStr : unitFrom;
+    const to = toStr < unitTo ? toStr : unitTo;
     const days = Math.round((new Date(`${to}T00:00:00`) - new Date(`${from}T00:00:00`)) / 86400000) + 1;
-    out.push({ from, to, fortnightFrom, fortnightTo, days, partial: days < 14 });
-    fortnightFrom = addDays(fortnightFrom, 14);
-    fortnightTo = addDays(fortnightTo, 14);
+    const { from: fortnightFrom, to: fortnightTo } = payFortnightRange(unitFrom);
+    out.push({ from, to, unitFrom, unitTo, fortnightFrom, fortnightTo, days, partial: days < u.days, unit: u.key });
+    unitFrom = addDays(unitFrom, u.days);
+    unitTo = addDays(unitTo, u.days);
   }
   return out;
 }
+
+export const payFortnightsBetween = (fromStr, toStr) => periodsBetween(fromStr, toStr, 'fortnight');
 
 const sumGroup = (g, includeLeave) => g.staff + g.locum + (includeLeave ? g.leave : 0);
 
@@ -86,7 +110,7 @@ function toFte(hours, days, fullTimeHoursPerWeek) {
 // (staff_assignments + leave days), covering whole pay fortnights so leave
 // days average correctly; visitors: [{ date, role, start_time, end_time }];
 // fromStr / toStr: the period (inclusive); includeLeave: whether leave
-// adds into the totals.
+// adds into the totals; unit: 'fortnight' (default) or 'week'.
 //
 // Returns { periods: [{ from, to, fortnightFrom, fortnightTo, days,
 // partial, hours, fte, onStaff }], total: { from, to, days, hours, fte,
@@ -94,7 +118,7 @@ function toFte(hours, days, fullTimeHoursPerWeek) {
 // nonSmo: {…}, all: { staff, locum, leave, total } }; total is staff +
 // locum (+ leave when includeLeave). onStaff is FTE on
 // staff now (active, not casual): { smo, nonSmo, all }.
-export function fteAllocation({ staff = [], rankRows = [], bookings = [], visitors = [], fromStr, toStr, includeLeave = false, fullTimeHoursPerWeek = FULL_TIME_HOURS_PER_WEEK }) {
+export function fteAllocation({ staff = [], rankRows = [], bookings = [], visitors = [], fromStr, toStr, includeLeave = false, fullTimeHoursPerWeek = FULL_TIME_HOURS_PER_WEEK, unit = 'fortnight' }) {
   const groupOf = new Map(staff.map(st => [st.staff_id, fteGroupFor(st, rankRows)]));
   const casual = new Set(staff.filter(isCasual).map(st => st.staff_id));
 
@@ -109,10 +133,11 @@ export function fteAllocation({ staff = [], rankRows = [], bookings = [], visito
   const leave = bookings.filter(b => b.leave_code);
   const staffIds = [...new Set(bookings.map(b => b.staff_id))].filter(id => groupOf.has(id));
 
-  const periods = payFortnightsBetween(fromStr, toStr).map(p => {
+  const periods = periodsBetween(fromStr, toStr, unit).map(p => {
     // A leave day's hours: the average shift for the rank in the whole pay
-    // fortnight (not just the clipped part), so a part fortnight in the
-    // report matches the Planner.
+    // fortnight (not just the clipped part or the week), so a part period
+    // in the report matches the Planner and two weeks add up to their
+    // fortnight.
     const inFortnight = bookings.filter(b => b.date >= p.fortnightFrom && b.date <= p.fortnightTo);
     const leaveHours = leaveDayHours(staff, inFortnight);
     const hours = emptyCells();
@@ -133,7 +158,7 @@ export function fteAllocation({ staff = [], rankRows = [], bookings = [], visito
   const days = periods.reduce((t, p) => t + p.days, 0);
   return {
     periods,
-    total: { from: fromStr, to: toStr, days, hours: withTotals(totalHours, includeLeave), fte: withTotals(toFte(totalHours, days, fullTimeHoursPerWeek), includeLeave), onStaff, includeLeave },
+    total: { from: fromStr, to: toStr, days, hours: withTotals(totalHours, includeLeave), fte: withTotals(toFte(totalHours, days, fullTimeHoursPerWeek), includeLeave), onStaff, includeLeave, unit: fteUnit(unit).key },
   };
 }
 
@@ -159,24 +184,25 @@ export function periodLabel(p, { year = false } = {}) {
 
 // A short written summary of fteAllocation()'s result, one paragraph per
 // group: [{ key, label, text }]. Averages over the whole period; with more
-// than one pay fortnight, the lowest and highest fortnight too.
+// than one pay fortnight (or week), the lowest and highest one too.
 export function fteSummary(result) {
   const { total, periods } = result;
   if (!periods.length) return [];
-  const fortnights = periods.length === 1
-    ? (periods[0].partial ? `part of one pay fortnight (${total.days} days)` : 'one pay fortnight')
-    : `${periods.length} pay fortnights${periods.some(p => p.partial) ? ', counting the part fortnights at the ends over their own days' : ''}`;
+  const u = fteUnit(total.unit);
+  const span = periods.length === 1
+    ? (periods[0].partial ? `part of one ${u.label} (${total.days} days)` : `one ${u.label}`)
+    : `${periods.length} ${u.plural}${periods.some(p => p.partial) ? `, counting the part ${u.plural} at the ends over their own days` : ''}`;
   return FTE_GROUPS.map(g => {
     const f = total.fte[g.key];
     const leavePart = total.includeLeave
       ? `${fteText(f.leave)} on leave, all in the total`
       : `with a further ${fteText(f.leave)} on leave, not in the total`;
-    let text = `${g.label}: ${fteText(f.total)} FTE rostered on average over ${periodLabel(total, { year: true })} (${fortnights}). That is ${fteText(f.staff)} staff and ${fteText(f.locum)} locum, ${leavePart}. Current staff hold ${fteText(total.onStaff[g.key])} ${g.label} FTE.`;
+    let text = `${g.label}: ${fteText(f.total)} FTE rostered on average over ${periodLabel(total, { year: true })} (${span}). That is ${fteText(f.staff)} staff and ${fteText(f.locum)} locum, ${leavePart}. Current staff hold ${fteText(total.onStaff[g.key])} ${g.label} FTE.`;
     if (periods.length > 1) {
       const sorted = [...periods].sort((a, b) => a.fte[g.key].total - b.fte[g.key].total);
       const low = sorted[0];
       const high = sorted[sorted.length - 1];
-      text += ` Lowest fortnight: ${fteText(low.fte[g.key].total)} (${periodLabel(low)}${low.partial ? ', part' : ''}). Highest: ${fteText(high.fte[g.key].total)} (${periodLabel(high)}${high.partial ? ', part' : ''}).`;
+      text += ` Lowest ${u.label}: ${fteText(low.fte[g.key].total)} (${periodLabel(low)}${low.partial ? ', part' : ''}). Highest: ${fteText(high.fte[g.key].total)} (${periodLabel(high)}${high.partial ? ', part' : ''}).`;
     }
     return { key: g.key, label: g.label, text };
   });

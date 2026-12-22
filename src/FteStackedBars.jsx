@@ -1,7 +1,7 @@
 import React from 'react';
-import { fteText, periodLabel } from './fteAllocation';
+import { fteText, periodLabel, fteUnit } from './fteAllocation';
 
-// One group's FTE (SMO or non-SMO) per pay fortnight as stacked bars: staff
+// One group's FTE (SMO or non-SMO) per pay fortnight (or week) as stacked bars: staff
 // at the bottom, locum above, leave on top. Leave is drawn faint and dashed
 // when it isn't in the totals. A dashed line marks the group's FTE on
 // staff. Plain SVG (the app has no chart library).
@@ -13,6 +13,7 @@ const SEGMENTS = [
 ];
 
 export default function FteStackedBars({ periods, group, label, includeLeave }) {
+  const per = fteUnit(periods[0]?.unit).label;
   const width = Math.max(400, periods.length * 56 + 60);
   const height = 244;
   const pad = { top: 40, right: 12, bottom: 40, left: 36 };
@@ -35,9 +36,9 @@ export default function FteStackedBars({ periods, group, label, includeLeave }) 
 
   return (
     <figure className="text-xs">
-      <figcaption className="font-semibold text-gray-800 mb-1">{label} FTE by pay fortnight</figcaption>
+      <figcaption className="font-semibold text-gray-800 mb-1">{label} FTE by {per}</figcaption>
       <div className="overflow-x-auto">
-        <svg xmlns="http://www.w3.org/2000/svg" width={width} height={height} viewBox={`0 0 ${width} ${height}`} fontFamily="Arial, Helvetica, sans-serif" role="img" aria-label={`${label} FTE by pay fortnight`} data-fte-chart={label}>
+        <svg xmlns="http://www.w3.org/2000/svg" width={width} height={height} viewBox={`0 0 ${width} ${height}`} fontFamily="Arial, Helvetica, sans-serif" role="img" aria-label={`${label} FTE by ${per}`} data-fte-chart={label} data-fte-per={per}>
           <rect x="0" y="0" width={width} height={height} fill="#ffffff" />
           {/* Legend, inside the picture so it travels with an exported chart. */}
           {(() => {

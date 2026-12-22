@@ -4,16 +4,18 @@ import { getDaysBooked, getVisitorHours } from './supabaseClient';
 import { payFortnightRange, FULL_TIME_HOURS_PER_WEEK } from './fteFortnight';
 import { addDays } from './plannerUtils';
 import { toLocalDateStr } from './dateUtils';
-import { fteAllocation, fteSummary, fteText, periodLabel } from './fteAllocation';
+import { fteAllocation, fteSummary, fteText, periodLabel, unitRange, fteUnit, FTE_UNITS } from './fteAllocation';
+import useFteUnit from './useFteUnit';
 import FteAllocationGrid from './FteAllocationGrid';
 import FteStackedBars from './FteStackedBars';
 import ExportCsvButton from './ExportCsvButton';
 import { buildWordDocument, svgToPngBase64, downloadFile, printReportDocument } from './fteReportExport';
 
 // Settings > Reports & Compliance > FTE allocation: SMO and non-SMO FTE
-// rostered (staff, locum, leave) for each pay fortnight in a chosen period,
+// rostered (staff, locum, leave) for each pay fortnight (or each week, if
+// the user picks whole weeks) in a chosen period,
 // with the period's average: a short written summary, stacked bar charts
-// when the period runs past one fortnight, a table and a CSV. Same sums as the Planner's FTE rostered box
+// when the period covers more than one pay fortnight (or week), a table and a CSV. Same sums as the Planner's FTE rostered box
 // (fteAllocation.js), so the two agree.
 
 const GROUP_COLS = [
@@ -33,6 +35,8 @@ export default function FteAllocationReport({ departmentId, departmentName, staf
   const [fromDate, setFromDate] = useState(() => payFortnightRange(toLocalDateStr(new Date())).from);
   const [toDate, setToDate] = useState(() => addDays(payFortnightRange(toLocalDateStr(new Date())).from, 6 * 14 - 1));
   const [includeLeave, setIncludeLeave] = useState(false);
+  const [unit, setUnit] = useFteUnit();
+  const u = fteUnit(unit);
   const [exportFormat, setExportFormat] = useState('word'); // 'word' | 'pdf'
   const [exporting, setExporting] = useState(false);
   const [data, setData] = useState({ bookings: [], visitors: [] });
@@ -69,12 +73,13 @@ export default function FteAllocationReport({ departmentId, departmentName, staf
     toStr: toDate,
     includeLeave,
     fullTimeHoursPerWeek: FULL_TIME_HOURS_PER_WEEK,
-  }), [staff, rankRows, data, fromDate, toDate, includeLeave]);
+    unit,
+  }), [staff, rankRows, data, fromDate, toDate, includeLeave, unit]);
 
   const summary = useMemo(() => fteSummary(result), [result]);
   const rows = [...result.periods, { ...result.total, isTotal: true }];
   const csvColumns = [
-    { header: 'Pay fortnight from', value: p => (p.isTotal ? `Whole period from ${p.from}` : p.from) },
+    { header: `${u.title} from`, value: p => (p.isTotal ? `Whole period from ${p.from}` : p.from) },
     { header: 'To', value: p => p.to },
     { header: 'Days', value: p => p.days },
     ...GROUP_COLS.flatMap(g => PARTS.map(part => ({ header: `${g.label} ${part.label} FTE`, value: p => round1(p.fte[g.key][part.key]) }))),
@@ -86,9 +91,15 @@ export default function FteAllocationReport({ departmentId, departmentName, staf
 
   const badRange = fromDate && toDate && fromDate > toDate;
   const docTitle = `FTE allocation${departmentName ? ` · ${departmentName}` : ''}`;
-  const docSubtitle = `${periodLabel({ from: fromDate, to: toDate }, { year: true })} · leave ${includeLeave ? 'included in' : 'not included in'} the rostered totals · made ${new Date().toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })}`;
-  const docNote = `FTE = hours booked ÷ a full-time fortnight (${FULL_TIME_HOURS_PER_WEEK * 2} h). SMO: a rank that doesn't need supervision. Locum: anyone with no FTE, and visitors on cards, in the column for their grade. On call isn't counted. On staff: FTE held by current staff.`;
-  const fileBase = `fte_allocation_${fromDate}_${toDate}`;
+  const docSubtitle = `${periodLabel({ from: fromDate, to: toDate }, { year: true })} · by ${u.label} · leave ${includeLeave ? 'included in' : 'not included in'} the rostered totals · made ${new Date().toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  const fullTimeHours = FULL_TIME_HOURS_PER_WEEK * (u.days / 7);
+  const docNote = `FTE = hours booked ÷ a full-time ${u.key === 'week' ? 'week' : 'fortnight'} (${fullTimeHours} h). SMO: a rank that doesn't need supervision. Locum: anyone with no FTE, and visitors on cards, in the column for their grade. On call isn't counted. On staff: FTE held by current staff.`;
+  const fileBase = `fte_allocation_${u.key === 'week' ? 'weekly_' : ''}${fromDate}_${toDate}`;
+  const widenToWhole = (nextUnit) => {
+    setFromDate(unitRange(fromDate, nextUnit).from);
+    setToDate(unitRange(toDate, nextUnit).to);
+  };
+  const endsArePart = result.periods.some(p => p.partial);
 
   const exportReport = async () => {
     if (exportFormat === 'pdf') { printReportDocument(docRef.current, `${docTitle} ${fromDate} to ${toDate}`); return; }
@@ -98,9 +109,9 @@ export default function FteAllocationReport({ departmentId, departmentName, staf
       const charts = [];
       for (const svg of svgs) {
         const png = await svgToPngBase64(svg);
-        charts.push({ caption: `${svg.getAttribute('data-fte-chart')} FTE by pay fortnight`, ...png });
+        charts.push({ caption: `${svg.getAttribute('data-fte-chart')} FTE by ${u.label}`, ...png });
       }
-      const headTop = [{ text: 'Pay fortnight', rowSpan: 2 }, ...GROUP_COLS.map(g => ({ text: g.label, colSpan: PARTS.length })), { text: 'All total', rowSpan: 2 }];
+      const headTop = [{ text: u.title, rowSpan: 2 }, ...GROUP_COLS.map(g => ({ text: g.label, colSpan: PARTS.length })), { text: 'All total', rowSpan: 2 }];
       const headSub = GROUP_COLS.flatMap(() => PARTS.map(part => ({ text: part.key === 'leave' && !includeLeave ? 'Leave (not in total)' : part.label })));
       const body = rows.map(p => [
         p.isTotal ? 'Whole period (average)' : `${periodLabel(p)}${p.partial ? ` (part, ${p.days} days)` : ''}`,
@@ -127,7 +138,7 @@ export default function FteAllocationReport({ departmentId, departmentName, staf
   return (
     <>
       <p className="text-xs text-gray-600 mb-4">
-        SMO and non-SMO FTE rostered for each pay fortnight: hours booked ÷ a full-time fortnight ({FULL_TIME_HOURS_PER_WEEK * 2} h = 1.0). SMO means a rank that doesn't need supervision. Locums (anyone with no FTE, and visitors on cards) sit in the column for their grade. On call isn't counted. A part fortnight at either end is worked out over its own days.
+        SMO and non-SMO FTE rostered for each {u.label}: hours booked ÷ a full-time {u.key === 'week' ? 'week' : 'fortnight'} ({fullTimeHours} h = 1.0). SMO means a rank that doesn't need supervision. Locums (anyone with no FTE, and visitors on cards) sit in the column for their grade. On call isn't counted. A part {u.key === 'week' ? 'week' : 'fortnight'} at either end is worked out over its own days. Weeks run Monday to Sunday, two to each pay fortnight.
       </p>
       <div className="flex flex-wrap items-end gap-3 mb-4">
         <label className="text-xs text-gray-600">
@@ -138,14 +149,26 @@ export default function FteAllocationReport({ departmentId, departmentName, staf
           To
           <input type="date" value={toDate} onChange={e => setToDate(e.target.value)} className="block mt-1 px-2 py-1 border border-gray-300 rounded" />
         </label>
-        <button
-          onClick={() => { setFromDate(payFortnightRange(fromDate).from); setToDate(payFortnightRange(toDate).to); }}
-          disabled={badRange}
-          className="px-2 py-1 text-xs border border-gray-300 rounded hover:bg-gray-50 disabled:opacity-50"
-          title="Widen the dates to whole pay fortnights"
-        >
-          Whole pay fortnights
-        </button>
+        <label className="text-xs text-gray-600">
+          Split by
+          <select
+            value={unit}
+            onChange={e => { setUnit(e.target.value); if (!badRange) widenToWhole(e.target.value); }}
+            className="block mt-1 px-2 py-1 border border-gray-300 rounded"
+            title="Totals, charts, summary and exports per pay fortnight or per week; the dates widen to whole ones"
+          >
+            {Object.values(FTE_UNITS).map(x => <option key={x.key} value={x.key}>{x.whole}</option>)}
+          </select>
+        </label>
+        {endsArePart && !badRange && (
+          <button
+            onClick={() => widenToWhole(unit)}
+            className="px-2 py-1 text-xs border border-gray-300 rounded hover:bg-gray-50"
+            title={`Widen the dates to ${u.whole.toLowerCase()}`}
+          >
+            Widen to {u.whole.toLowerCase()}
+          </button>
+        )}
         <label className="text-xs text-gray-700 flex items-center gap-1.5 pb-1">
           <input type="checkbox" checked={includeLeave} onChange={e => setIncludeLeave(e.target.checked)} className="w-3.5 h-3.5 accent-blue-600" />
           Include leave in rostered totals
@@ -198,7 +221,7 @@ export default function FteAllocationReport({ departmentId, departmentName, staf
             <table className="w-full text-sm border-collapse">
               <thead>
                 <tr className="bg-gray-100">
-                  <th rowSpan={2} className="text-left px-2 py-1.5 border border-gray-300 font-semibold">Pay fortnight</th>
+                  <th rowSpan={2} className="text-left px-2 py-1.5 border border-gray-300 font-semibold">{u.title}</th>
                   {GROUP_COLS.map(g => <th key={g.key} colSpan={PARTS.length} className="px-2 py-1.5 border border-gray-300 font-semibold">{g.label}</th>)}
                   <th rowSpan={2} className="px-2 py-1.5 border border-gray-300 font-semibold text-right">All total</th>
                 </tr>
