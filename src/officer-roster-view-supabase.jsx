@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import StaffProfilesTab from './StaffProfilesTab';
 import StaffAccountsTab from './StaffAccountsTab';
 import StaffAvailabilityTab from './StaffAvailabilityTab';
 import ShiftPatternRulesUI from './ShiftPatternRulesUI';
@@ -107,6 +106,7 @@ import { createTheatreActivity,
   updateActivityTypeRequiredSkills,
   updateDutyTypeRequiredSkills,
   updateStaffAssignmentLeaveCode,
+  renameActivityInStaffRestrictions,
   updateDepartmentPayCentreNumber,
   updateDepartmentCoffeePlace,
   updateDepartmentCriticalNumbers,
@@ -116,10 +116,8 @@ import { createTheatreActivity,
   getDutyAssignmentsForRange,
   assignStaffFortnight,
   validateShiftAssignment,
-  createWeekTemplate,
   deleteWeekTemplate,
   getWeekTemplateEntries,
-  createWeekTemplateEntry,
   deleteWeekTemplateEntry,
   getWeekTemplateApplicationsForRange,
   applyWeekTemplate,
@@ -220,16 +218,9 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
   // refData.weekTemplates; entries are fetched on demand per selected
   // template, since a department could have several and there's no reason
   // to load every template's entries up front.
-  const [newWeekTemplateName, setNewWeekTemplateName] = useState('');
   const [editingWeekTemplateId, setEditingWeekTemplateId] = useState(null);
   const [weekTemplateEntries, setWeekTemplateEntries] = useState([]);
   const [loadingWeekTemplateEntries, setLoadingWeekTemplateEntries] = useState(false);
-  const [newEntryDayOfWeek, setNewEntryDayOfWeek] = useState(0);
-  const [newEntryLocationId, setNewEntryLocationId] = useState('');
-  const [newEntryActivityId, setNewEntryActivityId] = useState('');
-  const [newEntryStartTime, setNewEntryStartTime] = useState('');
-  const [newEntryEndTime, setNewEntryEndTime] = useState('');
-  const [newEntrySession, setNewEntrySession] = useState('full');
   // "Notify Sick" reports to acknowledge or undo — see
   // renderSickReportsBanner.
   const [pendingSickReports, setPendingSickReports] = useState([]);
@@ -1544,6 +1535,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
 
     try {
       const editingDutyType = refData.dutyTypes.find(d => d.duty_type_id === editingDutyTypeId);
+      const oldActivityName = refData.activities.find(a => a.activity_id === editingDutyType?.activity_type_id)?.name;
       const { data, activityType, shift, error } = await updateDutyType(
         departmentId, editingDutyTypeId, editDutyTypeLabel.trim(), editDutyTypeCountsAsOnCall, editDutyTypeSortOrder,
         editDutyTypeStartTime || null, editDutyTypeEndTime || null, editingDutyType?.activity_type_id, editingDutyType?.shift_id,
@@ -1561,6 +1553,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
             : [...prev.shifts, shift])
           : prev.shifts,
       }));
+      const renameWarning = await carryActivityRenameToStaff(oldActivityName, activityType?.name);
       setEditingDutyTypeId(null);
       setEditDutyTypeLabel('');
       setEditDutyTypeCountsAsOnCall(true);
@@ -1568,7 +1561,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
       setEditDutyTypeStartTime('');
       setEditDutyTypeEndTime('');
       setEditDutyTypeAbbreviation('');
-      setError(null);
+      setError(renameWarning);
     } catch (err) {
       setError(`Failed to update duty type: ${err.message}`);
     }
@@ -1870,7 +1863,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
 
   // Auto-saves as soon as an activity is added/removed from the location's
   // allowed list — no separate Save step, same as the checkbox-toggle
-  // pattern used for staff activity restrictions in StaffProfilesTab.
+  // pattern used for staff activity restrictions in Staff and availability.
   const handleUpdateLocationAllowedActivities = async (locationId, activityIds) => {
     try {
       const { data, error } = await updateLocationAllowedActivities(locationId, activityIds);
@@ -2018,18 +2011,34 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
     setEditActivityAbbreviation(activity.abbreviation || '');
   };
 
+  // After an activity is renamed (directly, or by renaming its duty type),
+  // rename it in staff activity restrictions too. Returns a warning to show,
+  // or null.
+  const carryActivityRenameToStaff = async (oldName, newName) => {
+    if (!oldName || !newName || oldName === newName) return null;
+    const { updated, failed, error: renameError } = await renameActivityInStaffRestrictions(departmentId, oldName, newName);
+    if (updated) await refreshStaffList();
+    if (renameError || failed) {
+      return `"${newName}" is renamed, but some staff activity restrictions may still use "${oldName}". Check them in Staff and availability.`;
+    }
+    return null;
+  };
+
   const handleUpdateActivity = async () => {
     if (!editingActivityId || !editActivityName.trim()) return;
 
     try {
+      const oldName = refData.activities.find(a => a.activity_id === editingActivityId)?.name;
       const { data, error } = await updateActivityTypeName(editingActivityId, editActivityName.trim(), editActivityAbbreviation.trim() || null);
       if (error) throw error;
+
+      const renameWarning = await carryActivityRenameToStaff(oldName, data?.name);
 
       setRefData(prev => ({ ...prev, activities: prev.activities.map(a => a.activity_id === editingActivityId ? data : a) }));
       setEditingActivityId(null);
       setEditActivityName('');
       setEditActivityAbbreviation('');
-      setError(null);
+      setError(renameWarning);
     } catch (err) {
       setError(`Failed to rename activity: ${err.message}`);
     }
@@ -2276,23 +2285,11 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
     }
   };
 
-  // Week Template Handlers (Settings) — create/delete a template, and
-  // manage its entries once selected for editing (editingWeekTemplateId).
-  const handleCreateWeekTemplate = async () => {
-    if (!newWeekTemplateName.trim() || !departmentId) return;
-
-    try {
-      const { data, error } = await createWeekTemplate(departmentId, newWeekTemplateName);
-      if (error) throw error;
-
-      setRefData(prev => ({ ...prev, weekTemplates: [...prev.weekTemplates, data] }));
-      setNewWeekTemplateName('');
-      setError(null);
-    } catch (err) {
-      setError(`Failed to create week template: ${err.message}`);
-    }
-  };
-
+  // Week Template Handlers (Settings). Templates are made on the Planner
+  // ("Save week as template"), which keeps each entry's job; Settings only
+  // lists them, shows what's in one (editingWeekTemplateId), removes a
+  // single entry and deletes a whole template. The old Settings entry
+  // editor was retired because it made entries with no job.
   const handleDeleteWeekTemplate = async (weekTemplateId) => {
     if (!window.confirm('Delete this week template? Any weeks it was already applied to keep their cards — this only removes the template itself.')) return;
 
@@ -2323,26 +2320,6 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
       setError(`Failed to load week template entries: ${err.message}`);
     } finally {
       setLoadingWeekTemplateEntries(false);
-    }
-  };
-
-  const handleAddWeekTemplateEntry = async () => {
-    if (!editingWeekTemplateId || !newEntryLocationId || !newEntryActivityId || !newEntryStartTime || !newEntryEndTime) return;
-
-    try {
-      const { data, error } = await createWeekTemplateEntry(
-        editingWeekTemplateId, newEntryDayOfWeek, newEntryLocationId, newEntryActivityId, newEntryStartTime, newEntryEndTime, newEntrySession
-      );
-      if (error) throw error;
-
-      setWeekTemplateEntries(prev => [...prev, data]);
-      setNewEntryLocationId('');
-      setNewEntryActivityId('');
-      setNewEntryStartTime('');
-      setNewEntryEndTime('');
-      setError(null);
-    } catch (err) {
-      setError(`Failed to add entry: ${err.message}`);
     }
   };
 
@@ -5879,38 +5856,26 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                 staff) applied to a specific week from the Calendar tab,
                 which then colours red if a required slot goes unfilled. */}
             <SettingsPanel id="week-templates">
-              <div className="mb-6 p-4 bg-purple-50 rounded-lg">
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    placeholder="Template name (e.g., 'Standard Week')"
-                    value={newWeekTemplateName}
-                    onChange={(e) => setNewWeekTemplateName(e.target.value)}
-                    className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm"
-                  />
-                  <button
-                    onClick={handleCreateWeekTemplate}
-                    disabled={!newWeekTemplateName.trim()}
-                    className="px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-medium rounded-lg transition text-sm"
-                  >
-                    Add Template
-                  </button>
-                </div>
-              </div>
+              <p className="mb-4 text-sm text-gray-600">
+                To make a template, set up a week on the Planner tab and tap <span className="font-semibold">Save week as template</span>.
+                Apply one to a week from the Planner or the Calendar.
+              </p>
 
               <div className="space-y-2 mb-4">
                 {refData.weekTemplates.length === 0 && (
-                  <p className="text-sm text-gray-500">No week templates yet — add one above.</p>
+                  <p className="text-sm text-gray-500">No week templates yet. Save a week from the Planner to make one.</p>
                 )}
                 {refData.weekTemplates.map(template => (
                   <div key={template.week_template_id} className={`p-3 border rounded-lg flex items-center justify-between ${editingWeekTemplateId === template.week_template_id ? 'border-purple-400 bg-purple-50' : 'border-gray-200'}`}>
                     <p className="font-semibold text-sm text-gray-900">{template.name}</p>
                     <div className="flex gap-2">
                       <button
-                        onClick={() => handleSelectWeekTemplateToEdit(template.week_template_id)}
+                        onClick={() => (editingWeekTemplateId === template.week_template_id
+                          ? (setEditingWeekTemplateId(null), setWeekTemplateEntries([]))
+                          : handleSelectWeekTemplateToEdit(template.week_template_id))}
                         className="px-3 py-1 bg-blue-100 hover:bg-blue-200 text-blue-900 font-medium rounded text-xs transition"
                       >
-                        {editingWeekTemplateId === template.week_template_id ? 'Editing…' : 'Edit'}
+                        {editingWeekTemplateId === template.week_template_id ? 'Hide' : 'View'}
                       </button>
                       <button
                         onClick={() => handleDeleteWeekTemplate(template.week_template_id)}
@@ -5925,82 +5890,12 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
 
               {editingWeekTemplateId && (
                 <div className="border-t border-gray-200 pt-4">
-                  <p className="text-xs font-semibold text-gray-600 uppercase mb-3">
-                    Entries for {refData.weekTemplates.find(t => t.week_template_id === editingWeekTemplateId)?.name}
+                  <p className="text-xs font-semibold text-gray-600 uppercase mb-1">
+                    What's in {refData.weekTemplates.find(t => t.week_template_id === editingWeekTemplateId)?.name}
                   </p>
-
-                  <div className="mb-4 p-3 bg-gray-50 rounded-lg space-y-2">
-                    <div className="grid grid-cols-2 gap-2">
-                      <select
-                        value={newEntryDayOfWeek}
-                        onChange={(e) => setNewEntryDayOfWeek(parseInt(e.target.value, 10))}
-                        className="px-2 py-1 border border-gray-300 rounded text-sm"
-                      >
-                        {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((label, idx) => (
-                          <option key={idx} value={idx}>{label}</option>
-                        ))}
-                      </select>
-                      <select
-                        value={newEntrySession}
-                        onChange={(e) => setNewEntrySession(e.target.value)}
-                        title="Matched against a shift with the same session at apply time, purely to satisfy the card's required shift field"
-                        className="px-2 py-1 border border-gray-300 rounded text-sm"
-                      >
-                        <option value="full">Whole Day</option>
-                        <option value="AM">Morning</option>
-                        <option value="PM">Afternoon</option>
-                        <option value="night">Night</option>
-                      </select>
-                      <select
-                        value={newEntryLocationId}
-                        onChange={(e) => {
-                          const locationId = e.target.value;
-                          setNewEntryLocationId(locationId);
-                          // Pre-fill rather than force — the officer can still
-                          // change it, this just saves the click when there's
-                          // only one legal choice anyway.
-                          const onlyActivity = activitiesAllowedAtLocation(locationId);
-                          setNewEntryActivityId(onlyActivity.length === 1 ? onlyActivity[0].activity_id : '');
-                        }}
-                        className="px-2 py-1 border border-gray-300 rounded text-sm"
-                      >
-                        <option value="">— Location —</option>
-                        {refData.locations.filter(l => l.active !== false).map(l => (
-                          <option key={l.location_id} value={l.location_id}>{l.name}</option>
-                        ))}
-                      </select>
-                      <select
-                        value={newEntryActivityId}
-                        onChange={(e) => setNewEntryActivityId(e.target.value)}
-                        disabled={!newEntryLocationId}
-                        className="px-2 py-1 border border-gray-300 rounded text-sm disabled:opacity-50"
-                      >
-                        <option value="">— Activity —</option>
-                        {activitiesAllowedAtLocation(newEntryLocationId).map(a => (
-                          <option key={a.activity_id} value={a.activity_id}>{a.name}</option>
-                        ))}
-                      </select>
-                      <input
-                        type="time"
-                        value={newEntryStartTime}
-                        onChange={(e) => setNewEntryStartTime(e.target.value)}
-                        className="px-2 py-1 border border-gray-300 rounded text-sm"
-                      />
-                      <input
-                        type="time"
-                        value={newEntryEndTime}
-                        onChange={(e) => setNewEntryEndTime(e.target.value)}
-                        className="px-2 py-1 border border-gray-300 rounded text-sm"
-                      />
-                    </div>
-                    <button
-                      onClick={handleAddWeekTemplateEntry}
-                      disabled={!newEntryLocationId || !newEntryActivityId || !newEntryStartTime || !newEntryEndTime}
-                      className="w-full px-3 py-2 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-medium rounded-lg transition text-sm"
-                    >
-                      Add Entry
-                    </button>
-                  </div>
+                  <p className="text-xs text-gray-500 mb-3">
+                    To add or change work, apply the template to a week on the Planner, change it there, then save the week as a template again.
+                  </p>
 
                   {loadingWeekTemplateEntries ? (
                     <p className="text-sm text-gray-500">Loading entries…</p>
@@ -6036,7 +5931,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
                         );
                       })}
                       {weekTemplateEntries.length === 0 && (
-                        <p className="text-sm text-gray-500">No entries yet — add one above.</p>
+                        <p className="text-sm text-gray-500">This template is empty.</p>
                       )}
                     </div>
                   )}
@@ -6237,12 +6132,7 @@ export default function OfficerRosterView({ departmentId: departmentIdProp, staf
 
             {/* Staff and Availability Section */}
             <SettingsPanel id="staff-availability">
-              <StaffAvailabilityTab departmentId={departmentId} staffList={refData.staff} leaveTypes={refData.leaveTypes} advancedSkills={refData.advancedSkills} staffRanks={refData.staffRanks} onStaffChanged={refreshStaffList} />
-            </SettingsPanel>
-
-            {/* Staff Profiles Section */}
-            <SettingsPanel id="staff-activity-profiles">
-              <StaffProfilesTab departmentId={departmentId} refreshKey={staffVersion} />
+              <StaffAvailabilityTab departmentId={departmentId} staffList={refData.staff} leaveTypes={refData.leaveTypes} advancedSkills={refData.advancedSkills} staffRanks={refData.staffRanks} activities={refData.activities} onStaffChanged={refreshStaffList} />
             </SettingsPanel>
 
             {/* Pay variations: where they go (the ESO) and who may be

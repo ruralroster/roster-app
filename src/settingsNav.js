@@ -34,14 +34,15 @@ export const SETTINGS_GROUPS = [
     id: 'staff',
     title: 'Staff',
     sections: [
-      { id: 'staff-availability', title: 'Staff and availability', description: 'Add or edit staff, FTE, leaving dates, skills and leave days.', keywords: 'staff people doctors fte availability leave days add staff leaving' },
+      { id: 'staff-availability', title: 'Staff and availability', description: 'Add or edit staff, FTE, leaving dates, skills, the activities each person can be offered, coffee order and leave days.', keywords: 'staff people doctors fte availability leave days add staff leaving activity activities restrictions what each person does profiles coffee order email' },
       { id: 'leave-requests', title: 'Leave requests', description: 'Approve or decline the leave staff ask for, and set hard and soft limits on how many can be away at once.', keywords: 'leave annual approve decline requests calendar limits hard soft senior junior max on leave' },
       { id: 'staff-accounts', title: 'Staff accounts', description: 'Invites, sign-in and one-time passwords.', keywords: 'invite login sign in password account email reinvite one-time' },
       { id: 'ranks', title: 'Ranks', description: 'Grades, who needs supervision, senior offers and how many can be on leave at once.', keywords: 'rank grade senior junior supervision registrar smo consultant leave limit max on leave' },
       // Leave limits (hard and soft, by rank and for all senior or junior
       // staff) live inside the Leave requests page, under Leave limits.
       { id: 'advanced-skills', title: 'Advanced skills', description: 'Skills to tag staff with and require on an activity or on call.', keywords: 'advanced skill ast anaesthetics endoscopy filter specialty' },
-      { id: 'staff-activity-profiles', title: 'What each person does', description: 'Activities each person is offered, plus email and coffee order.', keywords: 'activity profiles restrictions matrix coffee order email' },
+      // "What each person does" (activities each person can be offered,
+      // coffee order) is now part of Staff and availability.
     ],
   },
   {
@@ -65,7 +66,7 @@ export const SETTINGS_GROUPS = [
     id: 'build',
     title: 'Build or bring in rosters',
     sections: [
-      { id: 'week-templates', title: 'Week templates', description: 'Saved weeks the Calendar and Planner can apply. Save a week from the Planner, or edit one here.', keywords: 'week template standard week apply save' },
+      { id: 'week-templates', title: 'Week templates', description: 'Saved weeks the Calendar and Planner can apply. Make one with Save week as template on the Planner; view or delete them here.', keywords: 'week template standard week apply save planner' },
       { id: 'excel-import', title: 'Excel roster import', description: 'Bring in a roster workbook and map its codes and staff.', keywords: 'import excel xlsx upload workbook map codes tully gastro mareeba rfds ed' },
     ],
   },

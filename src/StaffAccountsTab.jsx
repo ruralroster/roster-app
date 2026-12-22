@@ -13,7 +13,7 @@ const ROLE_OPTIONS = [
 const NON_CLINICAL_RANK = 'Rostering Officer';
 
 // Officer-facing tool for creating logins. Deliberately separate from
-// StaffProfilesTab (which edits contact/coffee/activity-restriction fields
+// Staff and availability (which edits contact, coffee and activity fields
 // on staff who already exist) — this tab is about linking a `staff` row to
 // an actual auth account, a different concern with its own failure modes
 // (invite email delivery, "already has an account", role assignment).
@@ -186,8 +186,8 @@ export default function StaffAccountsTab({ departmentId, refreshKey, staffRanks 
   // Resends account access to a staff member who's already linked (e.g.
   // they never got or lost the original invite email). Person only ever
   // has one email on file (`staff.email`, kept current by edits here, in
-  // Staff and Availability, or Staff Activity Profiles — whichever was
-  // saved most recently), so that's always the address this goes to.
+  // or Staff and Availability — whichever was saved most
+  // recently), so that's always the address this goes to.
   // Reuses the password-recovery link rather than `inviteUserByEmail`
   // (which errors for an account that already exists) — same flow as the
   // "Forgot password" link in Login.jsx, which App.js also routes to the
