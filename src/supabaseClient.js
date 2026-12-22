@@ -2157,6 +2157,24 @@ export async function getCoffeeOrderAdjustments(departmentId, date) {
   }
 }
 
+// The department's active staff, for the name dropdown in the Coffee
+// popup's "Add a coffee for today" form: only what that form needs (name,
+// rank and saved coffee order), not whole staff rows.
+export async function getCoffeeStaffChoices(departmentId) {
+  try {
+    const { data, error } = await supabase
+      .from('staff')
+      .select('staff_id, name, rank, coffee_order, active')
+      .eq('department_id', departmentId)
+      .eq('active', true)
+      .order('name');
+    return { data: data || [], error };
+  } catch (err) {
+    console.error('getCoffeeStaffChoices error:', err);
+    return { data: [], error: err };
+  }
+}
+
 // Visitors (visiting surgeons, dentists) on the Planner's cards for one day,
 // with their card's hours — the Coffee flag counts the ones working a session
 // that needs coffee.
@@ -2708,6 +2726,29 @@ export async function getDaysBooked(departmentId, fromStr, toStr, { includeLeave
   } catch (err) {
     console.error('getDaysBooked error:', err);
     return { data: null, error: err };
+  }
+}
+
+// Visitors on cards from fromStr to toStr with the card's date and hours,
+// for the FTE totals (fteAllocation.js): [{ date, role, start_time,
+// end_time }]. role is 'consultant' / 'registrar' for a district doctor DR
+// App booked on, NULL for a visitor in a place of their own.
+export async function getVisitorHours(departmentId, fromStr, toStr) {
+  try {
+    const { data, error } = await supabase
+      .from('theatre_activity_visitors')
+      .select('role, theatre_activities!inner(date, start_time, end_time)')
+      .eq('department_id', departmentId)
+      .gte('theatre_activities.date', fromStr)
+      .lte('theatre_activities.date', toStr);
+    if (error) throw error;
+    return {
+      data: (data || []).map(v => ({ role: v.role, date: v.theatre_activities?.date, start_time: v.theatre_activities?.start_time, end_time: v.theatre_activities?.end_time })),
+      error: null,
+    };
+  } catch (err) {
+    console.error('getVisitorHours error:', err);
+    return { data: [], error: err };
   }
 }
 
@@ -7660,9 +7701,12 @@ export async function getDepartmentLeaveRequests(departmentId) {
   return { data: data || [], error };
 }
 
-export async function decideLeaveRequest(requestId, approve, note, hoursPerDay) {
+// overrideReason: needed to approve over a hard limit (the database
+// refuses otherwise, and logs it in leave_limit_overrides).
+export async function decideLeaveRequest(requestId, approve, note, hoursPerDay, overrideReason = null) {
   const { data, error } = await supabase.rpc('decide_leave_request', {
     p_request_id: requestId, p_approve: approve, p_note: note || null, p_hours_per_day: hoursPerDay ?? null,
+    p_override_reason: overrideReason?.trim() || null,
   });
   if (!error) notifyLeave('leave_decision', requestId);
   return { data, error };
@@ -7684,6 +7728,67 @@ export async function getStaffBookingsInRange(staffId, fromStr, toStr) {
 export async function setRankMaxOnLeave(ruleId, maxOnLeave) {
   const { error } = await supabase.from('rank_supervision_rules').update({ max_on_leave: maxOnLeave }).eq('rule_id', ruleId);
   return { error };
+}
+
+// ── Hard and soft leave limits — migrations/2026-12-13_leave_hard_soft_limits.sql ──
+
+// Per day, for this person: a row for their rank and one for their
+// seniority group ({ day, scope, label, approved, pending, soft_max,
+// hard_max }), not counting them. See mergeLimitCounts in leavePlanning.js.
+export async function getLeaveLimitCounts(departmentId, staffId, fromStr, toStr) {
+  const { data, error } = await supabase.rpc('leave_limit_counts', {
+    p_department_id: departmentId, p_staff_id: staffId, p_from: fromStr, p_to: toStr,
+  });
+  return { data: data || [], error };
+}
+
+// Soft (max_on_leave) and hard (hard_max_on_leave) limit for a rank,
+// saved together so the database's "hard not below soft" check sees both.
+export async function setRankLeaveLimits(ruleId, softMax, hardMax) {
+  const { error } = await supabase.from('rank_supervision_rules')
+    .update({ max_on_leave: softMax, hard_max_on_leave: hardMax }).eq('rule_id', ruleId);
+  return { error };
+}
+
+// 'senior', 'junior', or null for automatic.
+export async function setRankLeaveGroup(ruleId, leaveGroup) {
+  const { error } = await supabase.from('rank_supervision_rules').update({ leave_group: leaveGroup || null }).eq('rule_id', ruleId);
+  return { error };
+}
+
+export async function getLeaveGroupLimits(departmentId) {
+  const { data, error } = await supabase.from('leave_group_limits').select('*').eq('department_id', departmentId);
+  return { data: data || [], error };
+}
+
+export async function saveLeaveGroupLimit(departmentId, leaveGroup, softMax, hardMax) {
+  const { error } = await supabase.from('leave_group_limits').upsert([{
+    department_id: departmentId, leave_group: leaveGroup, soft_max: softMax, hard_max: hardMax, updated_at: new Date().toISOString(),
+  }], { onConflict: 'department_id,leave_group' });
+  return { error };
+}
+
+// Officer adds leave that's already approved (Leave Requests > Add leave),
+// with the hard-limit check done in the database.
+export async function addApprovedLeave({ staffId, leaveTypeId, startDate, endDate, hoursPerDay, overrideReason }) {
+  const { data, error } = await supabase.rpc('add_approved_leave', {
+    p_staff_id: staffId, p_leave_type_id: leaveTypeId, p_start: startDate, p_end: endDate,
+    p_hours_per_day: hoursPerDay ?? null, p_override_reason: overrideReason?.trim() || null,
+  });
+  return { data, error };
+}
+
+// The last 60 days' approvals and additions over a hard limit.
+export async function getLeaveLimitOverrides(departmentId) {
+  const since = new Date();
+  since.setDate(since.getDate() - 60);
+  const { data, error } = await supabase
+    .from('leave_limit_overrides')
+    .select('override_id, start_date, end_date, breaches, reason, created_at, staff:staff_id(name, rank), by:overridden_by(name)')
+    .eq('department_id', departmentId)
+    .gte('created_at', since.toISOString())
+    .order('created_at', { ascending: false });
+  return { data: data || [], error };
 }
 
 export async function setLeaveTypeCountsTowardsCap(leaveTypeId, counts) {

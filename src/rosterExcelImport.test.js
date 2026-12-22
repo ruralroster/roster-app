@@ -1,4 +1,4 @@
-import { applyPrimaryAllocation, applyCodeMappings, resolveShiftCode, extractRmoWeek, onCallKindsForDay } from './rosterExcelImport';
+import { applyPrimaryAllocation, applyCodeMappings, resolveShiftCode, extractRmoWeek, onCallKindsForDay, extractConsultantWeek, findUnlabelledConsultantAnchors } from './rosterExcelImport';
 
 const person = (rawShift) => ({ rawLabel: 'X', days: [{ date: 46307, rawShift, resolvedShift: resolveShiftCode(rawShift) }] });
 
@@ -86,5 +86,45 @@ describe('GP (2026-12-10)', () => {
   it('is working elsewhere, not leave', () => {
     expect(resolveRmoShiftCode('GP')).toEqual({ availability: false, workingElsewhere: true });
     expect(resolveRmoShiftCode('GP').leaveCode).toBeUndefined();
+  });
+});
+
+describe('extractConsultantWeek without a CALL OBLIGATION label', () => {
+  // Label column 0, Monday at column 1, dates on DATE_ROW_INDEX (4).
+  const row = (label, ...cells) => [label, ...cells, ...Array(7 - cells.length).fill('')];
+  const rows = [
+    row(''), row(''), row(''),
+    row('Week 1'),
+    row('December', '14/12/2026', '15/12/2026', '16/12/2026', '17/12/2026', '18/12/2026', '19/12/2026', '20/12/2026'),
+    row('', 'Dr Sam Lee MOB: 0400 000 000'),
+    row('Sam Lee Obstetrics', 'Ward 2/ED'),
+    row('CALL OBLIGATION', 'Obs'),
+    row('1'),
+    row('', 'Dr Jo Moss MOB: 0400 000 001'),
+    row('Jo Moss Obstetrics', '', 'Maternity/ED'),
+    row('', '', 'Obs'), // on-call row with no label
+    row('0.5 FTE'),
+    row('', '', '', '', '', '', '', 'LOCUMS'),
+    row('Week 1'),
+    row('', '14/12/2026'),
+    row('Pat Locum Obstetrics', 'ED'),
+    row('', 'Obs'),
+    row('Interns'),
+    row('Kim Intern', 'Ward 0800-1800'),
+    row(''),
+    row('1'),
+  ];
+
+  it('still reads a block whose on-call row has no label', () => {
+    const people = extractConsultantWeek(rows, 1);
+    expect(people.map(p => p.rawLabel)).toEqual(['Sam Lee Obstetrics', 'Jo Moss Obstetrics']);
+    const jo = people[1];
+    expect(jo.fte).toBe('0.5 FTE');
+    expect(jo.days[1].rawShift).toBe('Maternity/ED');
+    expect(onCallKindsForDay(jo.days[1])).toEqual(['obs']);
+  });
+
+  it('never looks past the consultant section', () => {
+    expect(findUnlabelledConsultantAnchors(rows)).toEqual([11]);
   });
 });

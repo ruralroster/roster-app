@@ -127,9 +127,9 @@ describe('officer leave calendar', () => {
     expect(cells.b['2027-03-02']).toBeUndefined();
     expect(cells.x).toBeUndefined();
     // 1 Mar: Ann approved AL (her pending not counted again), Ben PDL doesn't count, Cal pending
-    expect(rankDays.Registrar['2027-03-01']).toEqual({ away: 2, approved: 1, pending: 1, max: 2, status: 'full' });
+    expect(rankDays.Registrar['2027-03-01']).toEqual({ away: 2, approved: 1, pending: 1, max: 2, hardMax: null, status: 'full' });
     // 2 Mar: Ann's pending only
-    expect(rankDays.Registrar['2027-03-02']).toEqual({ away: 1, approved: 0, pending: 1, max: 2, status: 'ok' });
+    expect(rankDays.Registrar['2027-03-02']).toEqual({ away: 1, approved: 0, pending: 1, max: 2, hardMax: null, status: 'ok' });
     expect(rankDays.SMO['2027-03-01'].status).toBe('ok');
   });
 
@@ -140,5 +140,122 @@ describe('officer leave calendar', () => {
     expect(monthGridRange('2027-02-10')).toEqual({ from: '2027-02-01', to: '2027-02-28', month: '2027-02' });
     expect(mondayOf('2027-03-07')).toBe('2027-03-01');
     expect(dateRange('2027-02-27', '2027-03-01')).toEqual(['2027-02-27', '2027-02-28', '2027-03-01']);
+  });
+});
+
+describe('hard and soft limits (2026-12-13)', () => {
+  const {
+    leaveGroupForRank, mergeLimitCounts, isHardLimitError, rankDayStatus, buildLeaveCalendar, parseLimitPair, limitSummary, worstRankDayStatus,
+  } = require('./leavePlanning');
+  const row = (day, scope, label, approved, pending, soft, hard) => ({ day, scope, label, approved, pending, soft_max: soft, hard_max: hard });
+  const h = (day, approved, pending, soft, hard) => ({ day, approved, pending, max_on_leave: soft, hard_max: hard });
+
+  it('seniority group: set on the rank, or automatic from supervision', () => {
+    expect(leaveGroupForRank({ requires_supervision: false })).toBe('senior');
+    expect(leaveGroupForRank({ requires_supervision: true })).toBe('junior');
+    expect(leaveGroupForRank({ requires_supervision: true, leave_group: 'senior' })).toBe('senior');
+    expect(leaveGroupForRank({ requires_supervision: false, leave_group: 'junior' })).toBe('junior');
+    expect(leaveGroupForRank(null)).toBeNull();
+  });
+
+  it('a hard limit blocks on approved leave only; waiting requests never block', () => {
+    expect(dayLeaveState(h('d', 2, 0, null, 2))).toBe('blocked');
+    expect(dayLeaveState(h('d', 1, 5, null, 2))).toBe('full'); // waiting ones warn, don't block
+    expect(dayLeaveState(h('d', 1, 0, null, 2))).toBe('last');
+    expect(dayLeaveState(h('d', 0, 0, 0, 0))).toBe('blocked');
+  });
+
+  it('soft below hard: warn first, then block', () => {
+    expect(dayLeaveState(h('d', 0, 1, 2, 3))).toBe('last');
+    expect(dayLeaveState(h('d', 2, 0, 2, 3))).toBe('full');
+    expect(dayLeaveState(h('d', 3, 0, 2, 3))).toBe('blocked');
+  });
+
+  it('mergeLimitCounts keeps the tightest of rank and seniority group each day', () => {
+    const merged = mergeLimitCounts([
+      row('2027-01-04', 'rank', 'Registrar', 1, 0, 3, null),
+      row('2027-01-04', 'group', 'junior', 4, 0, null, 4),
+      row('2027-01-05', 'rank', 'Registrar', 1, 0, 2, null),
+      row('2027-01-05', 'group', 'junior', 1, 0, 5, null),
+    ]);
+    expect(merged).toHaveLength(2);
+    expect(merged[0]).toMatchObject({ day: '2027-01-04', state: 'blocked', who: 'junior staff', hard_max: 4 });
+    expect(merged[0].limits).toHaveLength(2);
+    expect(merged[1]).toMatchObject({ day: '2027-01-05', state: 'last', who: 'Registrars', max_on_leave: 2 });
+  });
+
+  it('assessLeaveRequest: blocked days make it blocked and over the limit', () => {
+    const merged = mergeLimitCounts([
+      row('2027-01-04', 'rank', 'SMO', 0, 0, 1, null),
+      row('2027-01-04', 'group', 'senior', 2, 0, 1, 2),
+      row('2027-01-05', 'rank', 'SMO', 0, 0, 1, null),
+      row('2027-01-05', 'group', 'senior', 0, 0, 1, 2),
+    ]);
+    const a = assessLeaveRequest(merged, '2027-01-04', '2027-01-05');
+    expect(a).toMatchObject({ blocked: true, overLimit: true, blockedDays: ['2027-01-04'], showCalendar: true, hasLimit: true });
+    expect(a.worst).toMatchObject({ who: 'senior staff', hard_max: 2 });
+    const b = assessLeaveRequest(merged, '2027-01-05', '2027-01-05');
+    expect(b).toMatchObject({ blocked: false, lastDays: ['2027-01-05'] });
+  });
+
+  it('old leave_counts rows still assess the same (no hard limit)', () => {
+    const a = assessLeaveRequest([{ day: '2027-03-01', approved: 3, pending: 0, max_on_leave: 3 }], '2027-03-01', '2027-03-01');
+    expect(a).toMatchObject({ blocked: false, overLimit: true, fullDays: ['2027-03-01'], hardMax: null });
+  });
+
+  it('isHardLimitError', () => {
+    expect(isHardLimitError({ hint: 'leave_hard_limit', message: 'x' })).toBe(true);
+    expect(isHardLimitError({ message: 'Over the hard limit: senior staff' })).toBe(true);
+    expect(isHardLimitError({ message: 'permission denied' })).toBe(false);
+    expect(isHardLimitError(null)).toBe(false);
+  });
+
+  it('rankDayStatus with a hard limit counts approved only for it', () => {
+    expect(rankDayStatus(3, 1, 1, 2)).toBe('over'); // 1 approved + 2 waiting, soft 1
+    expect(rankDayStatus(2, 1, 2, 2)).toBe('hard');
+    expect(rankDayStatus(3, 1, 3, 2)).toBe('breach');
+    expect(rankDayStatus(2, null, 1, 2)).toBe('full'); // hard stands in for soft
+    expect(rankDayStatus(2, 2)).toBe('full'); // old two-argument use unchanged
+    expect(worstRankDayStatus(['ok', 'hard', 'full'])).toBe('hard');
+  });
+
+  it('officer calendar adds senior and junior rows with their limits', () => {
+    const leaveTypes = [{ leave_type_id: 'al', code: 'AL', counts_towards_cap: true }];
+    const ranks = [
+      { rank: 'SMO', requires_supervision: false, max_on_leave: null, hard_max_on_leave: 2, sort_order: 0 },
+      { rank: 'AT', requires_supervision: true, leave_group: 'senior', sort_order: 1 },
+      { rank: 'Registrar', requires_supervision: true, max_on_leave: 2, sort_order: 2 },
+    ];
+    const staff = [
+      { staff_id: 's1', name: 'S1', rank: 'SMO' }, { staff_id: 's2', name: 'S2', rank: 'SMO' },
+      { staff_id: 'a1', name: 'A1', rank: 'AT' }, { staff_id: 'r1', name: 'R1', rank: 'Registrar' },
+    ];
+    const leaveDays = [
+      { staff_id: 's1', date: '2027-01-04', leave_type_id: 'al' },
+      { staff_id: 'a1', date: '2027-01-04', leave_type_id: 'al' },
+    ];
+    const requests = [{ leave_request_id: 'q', staff_id: 's2', start_date: '2027-01-04', end_date: '2027-01-04', leave_type_id: 'al', status: 'pending' }];
+    const groupLimits = [{ leave_group: 'senior', soft_max: 1, hard_max: 2 }];
+    const cal = buildLeaveCalendar({ staff, ranks, leaveTypes, leaveDays, requests, groupLimits, days: ['2027-01-04'] });
+    expect(cal.seniority.map(s => [s.group, s.staffCount, s.max, s.hardMax])).toEqual([['senior', 3, 1, 2], ['junior', 1, null, null]]);
+    expect(cal.groupDays.senior['2027-01-04']).toMatchObject({ approved: 2, pending: 1, away: 3, status: 'hard' });
+    expect(cal.rankDays.SMO['2027-01-04']).toMatchObject({ approved: 1, pending: 1, hardMax: 2, status: 'full' });
+    expect(cal.groups.find(g => g.rank === 'AT').leaveGroup).toBe('senior');
+  });
+
+  it('parseLimitPair', () => {
+    expect(parseLimitPair('', '')).toEqual({ soft: null, hard: null });
+    expect(parseLimitPair('2', '3')).toEqual({ soft: 2, hard: 3 });
+    expect(parseLimitPair(' 0 ', '')).toEqual({ soft: 0, hard: null });
+    expect(parseLimitPair('3', '2').error).toMatch(/below/);
+    expect(parseLimitPair('1.5', '').error).toMatch(/whole number/);
+    expect(parseLimitPair('-1', '').error).toMatch(/whole number/);
+  });
+
+  it('limitSummary', () => {
+    expect(limitSummary(null, null)).toBe('no limit');
+    expect(limitSummary(2, null)).toBe('soft limit 2');
+    expect(limitSummary(null, 3)).toBe('hard limit 3');
+    expect(limitSummary(2, 3)).toBe('soft 2, hard 3');
   });
 });

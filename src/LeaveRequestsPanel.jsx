@@ -3,16 +3,19 @@ import { AlertCircle, ChevronLeft, ChevronRight, Loader, Plus, X } from 'lucide-
 import {
   getDepartmentLeaveRequests,
   getDepartmentLeaveDays,
-  getLeaveCounts,
+  getLeaveLimitCounts,
+  getLeaveGroupLimits,
+  getLeaveLimitOverrides,
+  addApprovedLeave,
   decideLeaveRequest,
   getStaffBookingsInRange,
   deleteStaffAssignment,
   getLeaveRequestsEmail,
   saveLeaveRequestsEmail,
   getStaffLeaveDays,
-  bulkSetStaffAvailability,
 } from './supabaseClient';
 import LeaveCalendar from './LeaveCalendar';
+import LeaveLimitsSettings from './LeaveLimitsSettings';
 import {
   assessLeaveRequest,
   leaveCalendarWindow,
@@ -25,6 +28,10 @@ import {
   monthGridRange,
   buildLeaveCalendar,
   RANK_DAY_STYLES,
+  mergeLimitCounts,
+  isHardLimitError,
+  limitSummary,
+  worstRankDayStatus,
 } from './leavePlanning';
 import { leaveBlockHoursPerDay } from './fteFortnight';
 
@@ -45,7 +52,8 @@ const VIEW_STORAGE_KEY = 'rstar.leaveView';
 
 // Settings > Staff & Contacts > Leave Requests (officer), three ways:
 //   Staff × days - a row per person grouped by rank, six weeks across, with
-//                  an "Away" row per rank shaded at / over its maximum.
+//                  an "Away" row per rank, and one for all senior and all
+//                  junior staff, shaded at / over their soft and hard limits.
 //   Month        - a month calendar listing who's away each day.
 //   List         - the requests waiting, one card each.
 // Approved leave is solid purple, requests waiting are dashed; tapping a
@@ -53,7 +61,10 @@ const VIEW_STORAGE_KEY = 'rstar.leaveView';
 // Approve / Decline). Approving writes the days as leave
 // (decide_leave_request), so they can't be rostered, and offers to take the
 // person off shifts they're already on. The person is emailed either way.
-export default function LeaveRequestsPanel({ departmentId, staff = [], staffRanks = [], leaveTypes = [], onChanged }) {
+// Leave limits (soft and hard, per rank and for senior / junior staff) are
+// set here too; see LeaveLimitsSettings. Approving or adding leave over a
+// hard limit needs a reason, which the database checks and logs.
+export default function LeaveRequestsPanel({ departmentId, staff = [], staffRanks = [], leaveTypes = [], onChanged, onRanksChanged }) {
   const [view, setView] = useState(() => localStorage.getItem(VIEW_STORAGE_KEY) || 'grid');
   const [requests, setRequests] = useState([]);
   const [leaveDays, setLeaveDays] = useState([]);
@@ -62,6 +73,9 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
   const [email, setEmail] = useState('');
   const [emailState, setEmailState] = useState(null);
   const [showEmail, setShowEmail] = useState(false);
+  const [showLimits, setShowLimits] = useState(false);
+  const [groupLimits, setGroupLimits] = useState([]);
+  const [overrides, setOverrides] = useState([]);
   const [showDecided, setShowDecided] = useState(false);
   const [gridStart, setGridStart] = useState(() => mondayOf(todayStr()));
   const [monthCursor, setMonthCursor] = useState(() => todayStr());
@@ -76,11 +90,22 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
 
   const chooseView = (v) => { setView(v); localStorage.setItem(VIEW_STORAGE_KEY, v); };
 
+  const loadGroupLimits = useCallback(async () => {
+    const { data, error: limitsError } = await getLeaveGroupLimits(departmentId);
+    if (limitsError) { setError(`Couldn't load the leave limits: ${limitsError.message}`); return; }
+    setGroupLimits(data);
+  }, [departmentId]);
+
   const loadRequests = useCallback(async () => {
-    const [reqRes, emailRes] = await Promise.all([getDepartmentLeaveRequests(departmentId), getLeaveRequestsEmail(departmentId)]);
+    const [reqRes, emailRes, overRes] = await Promise.all([
+      getDepartmentLeaveRequests(departmentId),
+      getLeaveRequestsEmail(departmentId),
+      getLeaveLimitOverrides(departmentId),
+    ]);
     if (reqRes.error) { setError(`Couldn't load leave requests: ${reqRes.error.message}`); return; }
     setRequests(reqRes.data);
     setEmail(emailRes.data || '');
+    setOverrides(overRes.error ? [] : overRes.data);
   }, [departmentId]);
 
   const loadLeaveDays = useCallback(async () => {
@@ -93,9 +118,9 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    Promise.all([loadRequests(), loadLeaveDays()]).then(() => { if (!cancelled) setLoading(false); });
+    Promise.all([loadRequests(), loadLeaveDays(), loadGroupLimits()]).then(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [loadRequests, loadLeaveDays]);
+  }, [loadRequests, loadLeaveDays, loadGroupLimits]);
 
   const afterDecision = async () => {
     setOpenRequestId(null);
@@ -113,8 +138,8 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
   const decided = requests.filter(r => r.status !== 'pending').sort((a, b) => (b.decided_at || b.created_at).localeCompare(a.decided_at || a.created_at));
   const days = useMemo(() => dateRange(range.from, range.to), [range.from, range.to]);
   const calendar = useMemo(
-    () => buildLeaveCalendar({ staff, leaveDays, requests, leaveTypes, ranks: staffRanks, days }),
-    [staff, leaveDays, requests, leaveTypes, staffRanks, days],
+    () => buildLeaveCalendar({ staff, leaveDays, requests, leaveTypes, ranks: staffRanks, groupLimits, days }),
+    [staff, leaveDays, requests, leaveTypes, staffRanks, groupLimits, days],
   );
   const openRequest = requests.find(r => r.leave_request_id === openRequestId);
   const typeName = (id) => leaveTypes.find(t => t.leave_type_id === id)?.name || 'Leave';
@@ -129,7 +154,7 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
 
   const afterAddLeave = async () => {
     setAddLeave(null);
-    await loadLeaveDays();
+    await Promise.all([loadLeaveDays(), loadRequests()]);
     onChanged?.();
   };
 
@@ -151,11 +176,26 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
           <button onClick={() => onAddLeave()} className="inline-flex items-center gap-1 px-3 py-1.5 bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold rounded-lg">
             <Plus size={14} /> Add leave
           </button>
+          <button onClick={() => setShowLimits(v => !v)} className="text-xs font-semibold text-blue-700 hover:underline">
+            {showLimits ? 'Hide leave limits' : 'Leave limits'}
+          </button>
           <button onClick={() => setShowEmail(v => !v)} className="text-xs font-semibold text-blue-700 hover:underline">
             {showEmail ? 'Hide' : 'Where requests are emailed'}
           </button>
         </div>
       </div>
+
+      {showLimits && (
+        <div className="mb-4 p-3 bg-violet-50 border border-violet-200 rounded-lg">
+          <LeaveLimitsSettings
+            departmentId={departmentId}
+            staffRanks={staffRanks}
+            groupLimits={groupLimits}
+            onRanksChanged={onRanksChanged}
+            onGroupLimitsChanged={loadGroupLimits}
+          />
+        </div>
+      )}
 
       {showEmail && (
         <div className="mb-4 p-3 bg-violet-50 border border-violet-200 rounded-lg text-sm">
@@ -166,7 +206,7 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
           </div>
           <p className="text-xs text-gray-600 mt-1">
             {emailState === 'saved' ? 'Saved. ' : emailState && emailState !== 'saving' ? `Couldn't save: ${emailState}. ` : ''}
-            Each new request is emailed here, with a link back to this screen. Left blank, every officer in the department gets it. Set how many of each rank can be away in Ranks, and which leave types count in Leave Types.
+            Each new request is emailed here, with a link back to this screen. Left blank, every officer in the department gets it. Set how many can be away at once in Leave limits, and which leave types count in Leave Types.
           </p>
         </div>
       )}
@@ -238,6 +278,21 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
               <p className="text-xs text-gray-500">To change approved leave, use Staff and Availability → Review leave.</p>
             </div>
           )}
+
+          {overrides.length > 0 && (
+            <div className="mt-6">
+              <h3 className="text-sm font-bold text-gray-900 mb-2">Approved over a hard limit (last 60 days)</h3>
+              <div className="space-y-2">
+                {overrides.map(o => (
+                  <div key={o.override_id} className="p-2 border border-red-200 bg-red-50/40 rounded-lg text-sm">
+                    <p className="text-gray-900">{o.staff?.name} · {formatLeaveRange(o.start_date, o.end_date)}</p>
+                    <p className="text-xs text-gray-700"><span className="font-semibold">Reason:</span> {o.reason}</p>
+                    <p className="text-xs text-gray-500">By {o.by?.name || 'an officer'}, {new Date(o.created_at).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -245,9 +300,10 @@ export default function LeaveRequestsPanel({ departmentId, staff = [], staffRank
         <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3 text-xs text-gray-600">
           <span className="flex items-center gap-1"><span className="inline-block w-4 h-3 rounded-sm bg-violet-500" /> Approved leave</span>
           <span className="flex items-center gap-1"><span className="inline-block w-4 h-3 rounded-sm bg-violet-100 border border-dashed border-violet-500" /> Waiting: tap to approve or decline</span>
-          <span className="flex items-center gap-1"><span className={`inline-block w-4 h-3 rounded-sm ${RANK_DAY_STYLES.full.classes}`} /> Rank at its maximum</span>
-          <span className="flex items-center gap-1"><span className={`inline-block w-4 h-3 rounded-sm ${RANK_DAY_STYLES.over.classes}`} /> Over the maximum</span>
-          <span>Only leave types that count towards the maximum are counted. Tap an empty day to add leave that's already been approved.</span>
+          {['full', 'over', 'hard', 'breach'].map(k => (
+            <span key={k} className="flex items-center gap-1"><span className={`inline-block w-4 h-3 rounded-sm ${RANK_DAY_STYLES[k].classes}`} /> {RANK_DAY_STYLES[k].label}</span>
+          ))}
+          <span>Soft limits count approved and waiting leave; hard limits count approved leave only. Only leave types that count towards the limits are counted. Tap an empty day to add leave that's already been approved.</span>
         </div>
       )}
 
@@ -320,6 +376,12 @@ function NavBar({ label, onPrev, onNext, onToday }) {
 
 // One cell's look: approved solid purple, waiting dashed (approved wins if
 // both, with a dot for the request). The code shows on the first day of a run.
+// "3 Registrars away (1 waiting); soft limit 2, hard limit 3: At the soft limit"
+function dayTitle(rd, who) {
+  const limits = rd.max == null && rd.hardMax == null ? 'no limit' : limitSummary(rd.max, rd.hardMax);
+  return `${rd.away} ${who} away${rd.pending ? ` (${rd.pending} waiting)` : ''}; ${limits}${rd.status !== 'ok' ? `: ${RANK_DAY_STYLES[rd.status].label}` : ''}`;
+}
+
 function leaveCellLook(c, prev) {
   if (c?.approved) {
     const first = prev?.approved?.leaveTypeId !== c.approved.leaveTypeId;
@@ -334,8 +396,9 @@ function leaveCellLook(c, prev) {
 
 function LeaveGrid({ days, calendar, onCellClick, onPrev, onNext, onToday }) {
   const today = todayStr();
-  const { groups, cells, rankDays } = calendar;
+  const { groups, cells, rankDays, seniority = [], groupDays = {} } = calendar;
   if (groups.length === 0) return <p className="text-sm text-gray-500">No staff to show.</p>;
+  const hasGroupLimit = seniority.some(sg => sg.max != null || sg.hardMax != null);
   return (
     <div>
       <NavBar label={formatLeaveRange(days[0], days[days.length - 1])} onPrev={onPrev} onNext={onNext} onToday={onToday} />
@@ -364,16 +427,32 @@ function LeaveGrid({ days, calendar, onCellClick, onPrev, onNext, onToday }) {
             </tr>
           </thead>
           <tbody>
+            {hasGroupLimit && seniority.map(sg => (
+              <tr key={`group-${sg.group}`} className="bg-violet-50 border-b border-violet-100">
+                <td className="sticky left-0 z-10 bg-violet-50 px-2 py-1 font-bold text-violet-900 whitespace-nowrap">
+                  All {sg.label.toLowerCase()} <span className="font-normal text-gray-500">({limitSummary(sg.max, sg.hardMax)})</span>
+                </td>
+                {days.map(d => {
+                  const gd = groupDays[sg.group][d];
+                  return (
+                    <td key={d} title={dayTitle(gd, `${sg.label.toLowerCase()} staff`)}
+                      className={`text-center font-semibold ${RANK_DAY_STYLES[gd.status].classes} ${gd.away === 0 ? 'text-gray-300' : ''}`}>
+                      {gd.away}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
             {groups.map(g => (
               <React.Fragment key={g.rank}>
                 <tr className="bg-gray-100">
                   <td className="sticky left-0 z-10 bg-gray-100 px-2 py-1 font-bold text-gray-800 whitespace-nowrap">
-                    {g.rank} <span className="font-normal text-gray-500">{g.max != null ? `(max ${g.max} away)` : '(no max)'}</span>
+                    {g.rank} <span className="font-normal text-gray-500">({limitSummary(g.max, g.hardMax)})</span>
                   </td>
                   {days.map(d => {
                     const rd = rankDays[g.rank][d];
                     return (
-                      <td key={d} title={`${rd.away}${rd.max != null ? ` of ${rd.max}` : ''} away${rd.pending ? ` (${rd.pending} waiting)` : ''}`}
+                      <td key={d} title={dayTitle(rd, `${g.rank}s`)}
                         className={`text-center font-semibold ${RANK_DAY_STYLES[rd.status].classes} ${rd.away === 0 ? 'text-gray-300' : ''}`}>
                         {rd.away}
                       </td>
@@ -422,7 +501,7 @@ function LeaveGrid({ days, calendar, onCellClick, onPrev, onNext, onToday }) {
 
 function LeaveMonth({ month, days, calendar, onCellClick, onAddLeave, onPrev, onNext, onToday }) {
   const today = todayStr();
-  const { groups, cells, rankDays } = calendar;
+  const { groups, cells, rankDays, seniority = [], groupDays = {} } = calendar;
   const label = new Date(`${month}-01T00:00:00`).toLocaleDateString('en-AU', { month: 'long', year: 'numeric' });
   return (
     <div>
@@ -433,10 +512,11 @@ function LeaveMonth({ month, days, calendar, onCellClick, onAddLeave, onPrev, on
         ))}
         {days.map(d => {
           const inMonth = d.startsWith(month);
-          const flagged = groups
-            .map(g => ({ g, rd: rankDays[g.rank][d] }))
-            .filter(({ rd }) => rd.status !== 'ok');
-          const worst = flagged.some(f => f.rd.status === 'over') ? 'over' : flagged.length ? 'full' : 'ok';
+          const flagged = [
+            ...seniority.map(sg => ({ key: `group-${sg.group}`, name: `All ${sg.label.toLowerCase()}`, rd: groupDays[sg.group][d] })),
+            ...groups.map(g => ({ key: g.rank, name: g.rank, rd: rankDays[g.rank][d] })),
+          ].filter(({ rd }) => rd.status !== 'ok');
+          const worst = worstRankDayStatus(flagged.map(f => f.rd.status));
           const away = groups.flatMap(g => g.staff
             .map(person => ({ person, c: cells[person.staff_id]?.[d] }))
             .filter(({ c }) => c?.approved || c?.pending));
@@ -448,8 +528,8 @@ function LeaveMonth({ month, days, calendar, onCellClick, onAddLeave, onPrev, on
                   <Plus size={12} />
                 </button>
               </div>
-              {flagged.map(({ g, rd }) => (
-                <div key={g.rank} className="text-[10px] font-semibold leading-tight">{g.rank} {rd.away}/{rd.max}</div>
+              {flagged.map(({ key, name, rd }) => (
+                <div key={key} title={dayTitle(rd, name)} className="text-[10px] font-semibold leading-tight">{name} {rd.away}/{rd.max ?? rd.hardMax}{rd.status === 'hard' || rd.status === 'breach' ? ' (hard)' : ''}</div>
               ))}
               <div className="mt-0.5 space-y-0.5">
                 {away.map(({ person, c }) => (
@@ -471,11 +551,22 @@ function LeaveMonth({ month, days, calendar, onCellClick, onAddLeave, onPrev, on
   );
 }
 
+// "the soft limit of 2" / "the hard limit of 3", for a mergeLimitCounts day.
+function limitText(w, hard = false) {
+  if (!w) return 'the limit';
+  if (hard || w.max_on_leave == null) return `the hard limit of ${w.hard_max}`;
+  return `the soft limit of ${w.max_on_leave}`;
+}
+const dayList = (days) => `${days.slice(0, 5).map(fmtDay).join(', ')}${days.length > 5 ? '…' : ''}`;
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
 // Add leave straight from the calendar, for leave already approved (e.g.
-// before Rstar): saved like Staff and Availability > Add leave (every day
-// unavailable with the type, the person's FTE share of hours each day).
-// Before saving it shows whether it takes the rank to or over its maximum,
-// any leave it replaces, and shifts they're booked on (taken off if ticked).
+// before Rstar): saved by add_approved_leave like Staff and Availability >
+// Add leave (every day unavailable with the type, the person's FTE share of
+// hours each day). Before saving it shows whether it takes their rank or
+// seniority group to or over a limit, any leave it replaces, and shifts
+// they're booked on (taken off if ticked). Over a hard limit it needs a
+// reason, which is logged.
 function AddLeaveForm({ departmentId, groups, leaveTypes, initialStaffId, initialDate, onDone, onCancel }) {
   const people = groups.flatMap(g => g.staff);
   const [staffId, setStaffId] = useState(initialStaffId || '');
@@ -487,6 +578,8 @@ function AddLeaveForm({ departmentId, groups, leaveTypes, initialStaffId, initia
   const [removeBookings, setRemoveBookings] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [overrideReason, setOverrideReason] = useState('');
+  const [raceBlocked, setRaceBlocked] = useState(false);
 
   const person = people.find(p => p.staff_id === staffId);
   const type = leaveTypes.find(t => t.leave_type_id === leaveTypeId);
@@ -498,7 +591,7 @@ function AddLeaveForm({ departmentId, groups, leaveTypes, initialStaffId, initia
     const t = setTimeout(async () => {
       setChecking(true);
       const [countsRes, bookRes, leaveRes] = await Promise.all([
-        getLeaveCounts(departmentId, person.rank, start, end, person.staff_id),
+        getLeaveLimitCounts(departmentId, person.staff_id, start, end),
         getStaffBookingsInRange(person.staff_id, start, end),
         getStaffLeaveDays(person.staff_id, start),
       ]);
@@ -507,23 +600,42 @@ function AddLeaveForm({ departmentId, groups, leaveTypes, initialStaffId, initia
       const failed = countsRes.error || bookRes.error || leaveRes.error;
       if (failed) { setError(`Couldn't check this leave: ${failed.message}`); return; }
       setError(null);
-      setCheck({ counts: countsRes.data, bookings: bookRes.data, existing: leaveRes.data.filter(r => r.date <= end) });
+      setCheck({ counts: mergeLimitCounts(countsRes.data), bookings: bookRes.data, existing: leaveRes.data.filter(r => r.date <= end) });
     }, 300);
     return () => { cancelled = true; clearTimeout(t); };
   }, [departmentId, person, start, end, datesValid]);
 
   const assessment = check && type?.counts_towards_cap ? assessLeaveRequest(check.counts, start, end) : null;
-  // Adding (not asking): the rank goes over on a day already at its max,
-  // and reaches it on a day at max - 1.
+  // Adding (not asking): a hard limit already reached on approved leave is
+  // broken; otherwise the soft limit goes over on a day already at it, and
+  // is reached on a day one short.
+  const blockedDays = assessment?.blockedDays || [];
   const overDays = assessment?.fullDays || [];
   const fillDays = assessment?.lastDays || [];
+  const needsOverride = blockedDays.length > 0 || raceBlocked;
+  const worstOf = (state) => check?.counts.find(c => c.day >= start && c.day <= end && c.state === state);
 
   const save = async () => {
     setSaving(true);
     setError(null);
-    const dates = dateRange(start, end).map(s => new Date(`${s}T00:00:00`));
-    const { error: saveError } = await bulkSetStaffAvailability(departmentId, person.staff_id, dates, false, leaveTypeId, leaveBlockHoursPerDay(person.fte));
-    if (saveError) { setSaving(false); setError(`Couldn't add the leave: ${saveError.message}`); return; }
+    const { error: saveError } = await addApprovedLeave({
+      staffId: person.staff_id,
+      leaveTypeId,
+      startDate: start,
+      endDate: end,
+      hoursPerDay: leaveBlockHoursPerDay(person.fte),
+      overrideReason: needsOverride ? overrideReason : null,
+    });
+    if (saveError) {
+      setSaving(false);
+      if (isHardLimitError(saveError)) {
+        setRaceBlocked(true);
+        setError(`${saveError.message} Give a reason below to add it anyway.`);
+      } else {
+        setError(`Couldn't add the leave: ${saveError.message}`);
+      }
+      return;
+    }
     if (removeBookings) {
       for (const b of check?.bookings || []) {
         const { error: delError } = await deleteStaffAssignment(b.assignment_id);
@@ -578,13 +690,16 @@ function AddLeaveForm({ departmentId, groups, leaveTypes, initialStaffId, initia
 
       {check && !checking && (
         <div className="mt-2 space-y-1 text-sm">
+          {blockedDays.length > 0 && (
+            <p className="text-red-800 font-semibold">{worstOf('blocked')?.who || 'Staff'} are already at {limitText(worstOf('blocked'), true)} on {plural(blockedDays.length, 'day')} ({dayList(blockedDays)}). Adding this goes over it.</p>
+          )}
           {overDays.length > 0 && (
-            <p className="text-red-800">Takes {person.rank}s over their maximum of {assessment.max} on {overDays.length} day{overDays.length === 1 ? '' : 's'} ({overDays.slice(0, 5).map(fmtDay).join(', ')}{overDays.length > 5 ? '…' : ''}).</p>
+            <p className="text-red-800">Takes {worstOf('full')?.who || 'staff'} over {limitText(worstOf('full'))} on {plural(overDays.length, 'day')} ({dayList(overDays)}).</p>
           )}
           {fillDays.length > 0 && (
-            <p className="text-amber-800">Takes {person.rank}s to their maximum of {assessment.max} on {fillDays.length} day{fillDays.length === 1 ? '' : 's'}.</p>
+            <p className="text-amber-800">Takes {worstOf('last')?.who || 'staff'} to {limitText(worstOf('last'))} on {plural(fillDays.length, 'day')}.</p>
           )}
-          {type && !type.counts_towards_cap && <p className="text-xs text-gray-500">{type.name} doesn't count towards the maximum.</p>}
+          {type && !type.counts_towards_cap && <p className="text-xs text-gray-500">{type.name} doesn't count towards the leave limits.</p>}
           {check.existing.length > 0 && (
             <p className="text-amber-800">Already on leave on {check.existing.length} of these days; saving changes them to {type?.code || 'this type'}.</p>
           )}
@@ -600,11 +715,19 @@ function AddLeaveForm({ departmentId, groups, leaveTypes, initialStaffId, initia
         </div>
       )}
 
+      {needsOverride && (
+        <label className="block mt-3 text-sm">
+          <span className="block text-xs font-semibold text-red-800 uppercase mb-1">Reason for going over the hard limit</span>
+          <input value={overrideReason} onChange={e => setOverrideReason(e.target.value)} placeholder="e.g. compassionate leave, cover arranged" className="w-full px-3 py-2 border border-red-300 rounded-lg" />
+          <span className="block text-xs text-gray-500 mt-1">Saved with your name, and shown in the List view.</span>
+        </label>
+      )}
+
       {error && <p className="text-sm text-red-700 mt-2">{error}</p>}
 
       <div className="flex gap-2 mt-4">
-        <button onClick={save} disabled={!person || !type || !datesValid || checking || !check || saving} className="flex-1 px-4 py-2 bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white font-semibold rounded-lg">
-          {saving ? 'Saving…' : 'Add leave'}
+        <button onClick={save} disabled={!person || !type || !datesValid || checking || !check || saving || (needsOverride && !overrideReason.trim())} className="flex-1 px-4 py-2 bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white font-semibold rounded-lg">
+          {saving ? 'Saving…' : needsOverride ? 'Add leave anyway' : 'Add leave'}
         </button>
         <button onClick={onCancel} className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold rounded-lg">Cancel</button>
       </div>
@@ -619,6 +742,8 @@ function PendingRequest({ request: r, departmentId, onDone }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [overrideReason, setOverrideReason] = useState('');
+  const [raceBlocked, setRaceBlocked] = useState(false);
 
   const rank = r.staff?.rank;
   const countsTowardsCap = !!r.leave_types?.counts_towards_cap;
@@ -628,18 +753,21 @@ function PendingRequest({ request: r, departmentId, onDone }) {
     let cancelled = false;
     (async () => {
       const [countsRes, bookRes] = await Promise.all([
-        rank ? getLeaveCounts(departmentId, rank, win.from, win.to, r.staff_id) : Promise.resolve({ data: [] }),
+        getLeaveLimitCounts(departmentId, r.staff_id, win.from, win.to),
         getStaffBookingsInRange(r.staff_id, r.start_date, r.end_date),
       ]);
       if (cancelled) return;
       if (countsRes.error) setError(`Couldn't load who else is away: ${countsRes.error.message}`);
-      setCounts(countsRes.data || []);
+      setCounts(mergeLimitCounts(countsRes.data || []));
       setBookings(bookRes.data || []);
     })();
     return () => { cancelled = true; };
-  }, [departmentId, rank, r.staff_id, r.start_date, r.end_date, win.from, win.to]);
+  }, [departmentId, r.staff_id, r.start_date, r.end_date, win.from, win.to]);
 
   const assessment = counts ? assessLeaveRequest(counts, r.start_date, r.end_date) : null;
+  const needsOverride = countsTowardsCap && (!!assessment?.blocked || raceBlocked);
+  const busiestCount = assessment?.busiest && counts?.find(c => c.day === assessment.busiest.day);
+  const blockedCount = assessment?.blocked && counts?.find(c => c.day === assessment.blockedDays[0]);
 
   const decide = async (approve) => {
     let removeBookings = false;
@@ -652,8 +780,20 @@ function PendingRequest({ request: r, departmentId, onDone }) {
     }
     setBusy(true);
     setError(null);
-    const { error: decideError } = await decideLeaveRequest(r.leave_request_id, approve, note, approve ? leaveBlockHoursPerDay(r.staff?.fte) : null);
-    if (decideError) { setBusy(false); setError(`Couldn't ${approve ? 'approve' : 'decline'}: ${decideError.message}`); return; }
+    const { error: decideError } = await decideLeaveRequest(
+      r.leave_request_id, approve, note, approve ? leaveBlockHoursPerDay(r.staff?.fte) : null,
+      approve && needsOverride ? overrideReason : null,
+    );
+    if (decideError) {
+      setBusy(false);
+      if (approve && isHardLimitError(decideError)) {
+        setRaceBlocked(true);
+        setError(`${decideError.message} Give a reason below to approve it anyway.`);
+      } else {
+        setError(`Couldn't ${approve ? 'approve' : 'decline'}: ${decideError.message}`);
+      }
+      return;
+    }
     if (removeBookings) {
       for (const b of bookings) {
         const { error: delError } = await deleteStaffAssignment(b.assignment_id);
@@ -665,7 +805,7 @@ function PendingRequest({ request: r, departmentId, onDone }) {
   };
 
   return (
-    <div className={`p-4 border rounded-lg ${assessment?.overLimit ? 'border-red-300 bg-red-50/40' : 'border-gray-200'}`}>
+    <div className={`p-4 border rounded-lg ${countsTowardsCap && assessment?.overLimit ? 'border-red-300 bg-red-50/40' : 'border-gray-200'}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <p className="font-semibold text-gray-900">{r.staff?.name} <span className="text-sm font-normal text-gray-500">{rank}</span></p>
@@ -673,8 +813,8 @@ function PendingRequest({ request: r, departmentId, onDone }) {
           <p className="text-xs text-gray-500">Asked {new Date(r.created_at).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}</p>
         </div>
         {assessment && countsTowardsCap && assessment.hasLimit && (
-          <span className={`text-xs font-semibold px-2 py-1 rounded-full ${assessment.overLimit ? 'bg-red-100 text-red-900' : assessment.showCalendar ? 'bg-amber-100 text-amber-900' : 'bg-green-100 text-green-900'}`}>
-            {assessment.overLimit ? 'Over the maximum' : assessment.showCalendar ? 'Takes the last place' : 'Within the maximum'}
+          <span className={`text-xs font-semibold px-2 py-1 rounded-full ${assessment.blocked ? 'bg-red-600 text-white' : assessment.overLimit ? 'bg-red-100 text-red-900' : assessment.showCalendar ? 'bg-amber-100 text-amber-900' : 'bg-green-100 text-green-900'}`}>
+            {assessment.blocked ? 'Over the hard limit' : assessment.overLimit ? 'Over the soft limit' : assessment.showCalendar ? 'Takes the last place' : 'Within the limits'}
           </span>
         )}
       </div>
@@ -686,17 +826,21 @@ function PendingRequest({ request: r, departmentId, onDone }) {
         <p className="text-xs text-gray-500 mt-2">Checking who else is away…</p>
       ) : (
         <>
-          {countsTowardsCap && assessment?.busiest && (
-            <p className="text-sm text-gray-700 mt-2">
-              Busiest day: {fmtDay(assessment.busiest.day)}, {assessment.busiest.away} other {rank}{assessment.busiest.away === 1 ? '' : 's'} away
-              {assessment.hasLimit ? ` (maximum ${assessment.max})` : ' (no maximum set)'}.
+          {countsTowardsCap && blockedCount && (
+            <p className="text-sm text-red-800 font-semibold mt-2">
+              {blockedCount.who} are already at {limitText(blockedCount, true)} on approved leave on {plural(assessment.blockedDays.length, 'day')} ({dayList(assessment.blockedDays)}). Approving this goes over it.
             </p>
           )}
-          {!countsTowardsCap && <p className="text-xs text-gray-500 mt-2">This leave type doesn't count towards the maximum.</p>}
+          {countsTowardsCap && busiestCount && !blockedCount && (
+            <p className="text-sm text-gray-700 mt-2">
+              Busiest day: {fmtDay(busiestCount.day)}, {assessment.busiest.away} other {busiestCount.who} away ({limitSummary(busiestCount.max_on_leave, busiestCount.hard_max)}).
+            </p>
+          )}
+          {!countsTowardsCap && <p className="text-xs text-gray-500 mt-2">This leave type doesn't count towards the leave limits.</p>}
           {bookings.length > 0 && (
             <p className="text-sm text-amber-800 mt-1">Already booked on {bookings.length} shift{bookings.length === 1 ? '' : 's'} in this period: {bookings.map(b => fmtDay(b.date)).join(', ')}.</p>
           )}
-          {rank && (
+          {counts.length > 0 && (
             <button onClick={() => setShowCalendar(v => !v)} className="mt-2 text-xs font-semibold text-blue-700 hover:underline">
               {showCalendar ? 'Hide' : 'Show'} the 3 weeks either side
             </button>
@@ -711,10 +855,20 @@ function PendingRequest({ request: r, departmentId, onDone }) {
 
       {error && <p className="text-sm text-red-700 mt-2">{error}</p>}
 
+      {needsOverride && (
+        <input
+          value={overrideReason}
+          onChange={e => setOverrideReason(e.target.value)}
+          placeholder="Reason to approve over the hard limit (needed to approve; saved with your name)"
+          aria-label="Reason to approve over the hard limit"
+          className="mt-3 w-full px-3 py-2 border border-red-300 rounded-lg text-sm"
+        />
+      )}
+
       <div className="mt-3 flex flex-col sm:flex-row gap-2">
         <input value={note} onChange={e => setNote(e.target.value)} placeholder="Note to them (optional)" className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm" />
         <div className="flex gap-2">
-          <button onClick={() => decide(true)} disabled={busy || counts === null || !r.leave_type_id} className="px-4 py-2 bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white font-semibold rounded-lg text-sm">Approve</button>
+          <button onClick={() => decide(true)} disabled={busy || counts === null || !r.leave_type_id || (needsOverride && !overrideReason.trim())} className="px-4 py-2 bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white font-semibold rounded-lg text-sm">{needsOverride ? 'Approve anyway' : 'Approve'}</button>
           <button onClick={() => decide(false)} disabled={busy} className="px-4 py-2 bg-red-100 hover:bg-red-200 disabled:opacity-50 text-red-900 font-semibold rounded-lg text-sm">Decline</button>
         </div>
       </div>

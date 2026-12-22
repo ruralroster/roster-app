@@ -4,6 +4,7 @@ import {
   getJobTypesAndPlaces,
   getPlannerRange,
   getDaysBooked,
+  getVisitorHours,
   getOtherSiteBookings,
   getDutyFairness,
   bulkSetStaffAvailability,
@@ -48,9 +49,11 @@ import { JOB_COLOURS, jobCategoryFor, jobCategoryRank, jobCardStyle, jobBoxStyle
 import {
   hhmm, addDays, firstName, jobForCard, isAdminJob, isSenior, hasAnySkill, onCallSeniorProblem, placeMismatch, layOutCard, dayConflict, rankJobsForPerson, rankPeopleForPlace, withBookings, extraPlacesFor,
 } from './plannerUtils';
-import { payFortnightRange, fortnightLoad, fteFull, hoursBooked, leaveDayHours, formatHours, shiftHours, FULL_TIME_HOURS_PER_WEEK, FTE_FULL_LABEL } from './fteFortnight';
+import { payFortnightRange, fortnightLoad, fteFull, hoursBooked, leaveDayHours, formatHours, FULL_TIME_HOURS_PER_WEEK, FTE_FULL_LABEL } from './fteFortnight';
 import { buildFairness, exposureKey, formatFairShare, isCasual } from './fairness';
 import { suggestFill, patternProblem, shiftsByPerson } from './autoFill';
+import { fteAllocation } from './fteAllocation';
+import FteAllocationGrid from './FteAllocationGrid';
 
 // ============================================================
 // PLANNER — Officer view tab
@@ -139,6 +142,11 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
   // Every booking in the pay fortnights the view touches, for the FTE cap
   // (fteFortnight.js) — the view alone may be half a fortnight.
   const [fortnightBookings, setFortnightBookings] = useState([]);
+  // Visitors on cards in those pay fortnights (date, role, hours), for the
+  // FTE rostered box: they count as locums.
+  const [fortnightVisitors, setFortnightVisitors] = useState([]);
+  // FTE rostered box: whether leave adds into the totals (off: who's working).
+  const [includeLeaveInFte, setIncludeLeaveInFte] = useState(false);
   // This department's staff at other Rstar sites (site and hours only), so
   // booking and Suggest keep 10 hours' rest across sites.
   const [otherSite, setOtherSite] = useState([]);
@@ -234,6 +242,9 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
       if (cancelled) return;
       if (res.error) setError(`Failed to load fortnight totals: ${res.error.message}`);
       else setFortnightBookings(res.data);
+    });
+    getVisitorHours(departmentId, payFortnightRange(startStr).from, payFortnightRange(endStr).to).then(res => {
+      if (!cancelled) setFortnightVisitors(res.data || []);
     });
     // Quietly empty if the other-site check isn't set up.
     getOtherSiteBookings(departmentId, addDays(startStr, -1), addDays(endStr, 1)).then(res => {
@@ -1119,32 +1130,20 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
     );
   };
 
-  // FTE rostered over the days shown (the top of the Fill step): hours
-  // booked ÷ a full-time load for those days (44 h a week), split into
-  // staff (anyone with an FTE), locums (FTE 0, plus visitors on cards) and
-  // leave. On call isn't counted. Goes up as places are booked.
-  const fteRostered = (() => {
-    const fullTime = FULL_TIME_HOURS_PER_WEEK * (numDays / 7);
-    if (!fullTime) return null;
-    const workedRows = fortnightBookings.filter(b => !b.leave_code);
-    const leaveRows = fortnightBookings.filter(b => b.leave_code);
-    let staffHours = 0;
-    let locumHours = 0;
-    let leaveTotal = 0;
-    for (const st of refData.staff) {
-      const worked = hoursBooked(st.staff_id, startStr, endStr, workedRows, leaveHours);
-      if (isCasual(st)) locumHours += worked; else staffHours += worked;
-      leaveTotal += hoursBooked(st.staff_id, startStr, endStr, leaveRows, leaveHours);
-    }
-    for (const v of visitors) {
-      const card = cardById.get(v.theatre_activity_id);
-      if (card && card.date >= startStr && card.date <= endStr) locumHours += shiftHours(card.date, card.start_time, card.end_time);
-    }
-    const onStaff = refData.staff.filter(st => st.active !== false && !isCasual(st)).reduce((t, st) => t + (st.fte ?? DEFAULT_FTE), 0);
-    const fte = (h) => h / fullTime;
-    return { staff: fte(staffHours), locum: fte(locumHours), leave: fte(leaveTotal), total: fte(staffHours + locumHours + leaveTotal), onStaff };
-  })();
-  const fteText = (n) => (Math.round(n * 10) / 10).toFixed(1);
+  // FTE rostered (the top of the Fill step), split SMO / non-SMO, for each
+  // whole pay fortnight the days shown fall in (fteAllocation.js — the same
+  // sums as Settings > Reports & Compliance > FTE allocation). On call isn't
+  // counted. Goes up as places are booked.
+  const fteRostered = useMemo(() => fteAllocation({
+    staff: refData.staff,
+    rankRows,
+    bookings: fortnightBookings,
+    visitors: fortnightVisitors,
+    fromStr: payFortnightRange(startStr).from,
+    toStr: payFortnightRange(endStr).to,
+    includeLeave: includeLeaveInFte,
+    fullTimeHoursPerWeek: FULL_TIME_HOURS_PER_WEEK,
+  }), [refData.staff, rankRows, fortnightBookings, fortnightVisitors, startStr, endStr, includeLeaveInFte]);
 
   const renderDuties = (dateStr) => {
     if (dutyTypes.length === 0) return null;
@@ -1321,21 +1320,19 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
         </div>
       )}
 
-      {mode === 'fill' && fteRostered && (
-        <div className="bg-white rounded-lg shadow-sm p-3 mb-3 text-sm flex flex-wrap items-start gap-4">
-          <div>
-            <p className="text-xs text-gray-500">FTE rostered{singleDay ? ' today' : ` · ${weeksShown} week${weeksShown === 1 ? '' : 's'} shown`}</p>
-            <p className="text-2xl font-bold text-gray-900 leading-tight">{fteText(fteRostered.total)}</p>
-            <p className="text-[11px] text-gray-500">of {fteText(fteRostered.onStaff)} FTE on staff</p>
+      {mode === 'fill' && fteRostered.periods.length > 0 && (
+        <div className="bg-white rounded-lg shadow-sm p-3 mb-3 text-sm">
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mb-2">
+            <p className="text-xs font-semibold text-gray-700">FTE rostered by pay fortnight</p>
+            <label className="text-xs text-gray-700 flex items-center gap-1.5">
+              <input type="checkbox" checked={includeLeaveInFte} onChange={(e) => setIncludeLeaveInFte(e.target.checked)} className="w-3.5 h-3.5 accent-blue-600" />
+              Include leave in rostered totals
+            </label>
           </div>
-          <table className="text-xs">
-            <tbody>
-              <tr><td className="pr-3 text-gray-600">Staff</td><td className="text-right font-semibold">{fteText(fteRostered.staff)}</td></tr>
-              <tr><td className="pr-3 text-gray-600">Locum</td><td className="text-right font-semibold">{fteText(fteRostered.locum)}</td></tr>
-              <tr><td className="pr-3 text-gray-600">Leave</td><td className="text-right font-semibold">{fteText(fteRostered.leave)}</td></tr>
-            </tbody>
-          </table>
-          <p className="text-[11px] text-gray-500 max-w-xs">Hours booked ÷ a full-time load for the days shown ({FULL_TIME_HOURS_PER_WEEK} h a week = 1.0). Locum: anyone with no FTE, and visitors. On call isn't counted.</p>
+          <div className="flex flex-wrap items-start gap-6">
+            {fteRostered.periods.map(p => <FteAllocationGrid key={p.from} period={p} includeLeave={includeLeaveInFte} />)}
+          </div>
+          <p className="text-[11px] text-gray-500 mt-2 max-w-2xl">Hours booked ÷ a full-time fortnight ({FULL_TIME_HOURS_PER_WEEK * 2} h = 1.0), over the whole pay fortnight, not just the days shown. SMO: a rank that doesn't need supervision. Locum: anyone with no FTE, and visitors on cards, in the column for their grade. On staff: FTE of current staff. On call isn't counted.</p>
         </div>
       )}
 

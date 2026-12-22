@@ -35,12 +35,11 @@ export const SETTINGS_GROUPS = [
     title: 'Staff',
     sections: [
       { id: 'staff-availability', title: 'Staff and availability', description: 'Add or edit staff, FTE, leaving dates, skills and leave days.', keywords: 'staff people doctors fte availability leave days add staff leaving' },
-      { id: 'leave-requests', title: 'Leave requests', description: 'Approve or decline the leave staff ask for.', keywords: 'leave annual approve decline requests calendar' },
+      { id: 'leave-requests', title: 'Leave requests', description: 'Approve or decline the leave staff ask for, and set hard and soft limits on how many can be away at once.', keywords: 'leave annual approve decline requests calendar limits hard soft senior junior max on leave' },
       { id: 'staff-accounts', title: 'Staff accounts', description: 'Invites, sign-in and one-time passwords.', keywords: 'invite login sign in password account email reinvite one-time' },
       { id: 'ranks', title: 'Ranks', description: 'Grades, who needs supervision, senior offers and how many can be on leave at once.', keywords: 'rank grade senior junior supervision registrar smo consultant leave limit max on leave' },
-      // Leave limits by seniority or rank (hard and soft) are being built on
-      // their own branch. When that lands, add its page here, next to
-      // Ranks, as { id: 'leave-limits', title: 'Leave limits', … }.
+      // Leave limits (hard and soft, by rank and for all senior or junior
+      // staff) live inside the Leave requests page, under Leave limits.
       { id: 'advanced-skills', title: 'Advanced skills', description: 'Skills to tag staff with and require on an activity or on call.', keywords: 'advanced skill ast anaesthetics endoscopy filter specialty' },
       { id: 'staff-activity-profiles', title: 'What each person does', description: 'Activities each person is offered, plus email and coffee order.', keywords: 'activity profiles restrictions matrix coffee order email' },
     ],
@@ -84,6 +83,7 @@ export const SETTINGS_GROUPS = [
     sections: [
       { id: 'case-mix', title: 'Case mix report', description: 'Who did what kind of work.', keywords: 'case mix report activity hours' },
       { id: 'fairness', title: 'On-call and weekend fairness', description: 'How on calls and weekends are shared out.', keywords: 'fairness on call weekend share equity' },
+      { id: 'fte-allocation', title: 'FTE allocation', description: 'SMO and non-SMO FTE rostered per pay fortnight, with a Word or PDF report.', keywords: 'fte allocation smo non-smo locum pay fortnight report word pdf export' },
       { id: 'business-case', title: 'Business case', description: 'Figures for a staffing business case.', keywords: 'business case report staffing' },
       { id: 'rule-violations', title: 'Rule violations', description: 'ED roster rules that were broken.', keywords: 'rule violations ed compliance', when: 'edRules' },
     ],

@@ -250,6 +250,8 @@ export function extractConsultantWeek(rows, mondayCol) {
   rows.forEach((row, r) => {
     if ((row[0] || '').toString().trim() === 'CALL OBLIGATION') anchors.push(r);
   });
+  findUnlabelledConsultantAnchors(rows).forEach(r => { if (!anchors.includes(r)) anchors.push(r); });
+  anchors.sort((a, b) => a - b);
 
   // Name read from this week block's own label column, same as the
   // registrar/intern/locum sections (see weekLabel) — checked 2026-09-25:
@@ -287,6 +289,41 @@ export function extractConsultantWeek(rows, mondayCol) {
       days,
     }];
   });
+}
+
+// A consultant block whose "CALL OBLIGATION" label is missing — found in
+// the INNH Dec 2026 DRAFT (2026-12-20): a doctor who moved from the PHO
+// section (where the on-call row is unlabelled, see rmoOnCallNotesRow)
+// into the Obstetrics SMO section kept the unlabelled on-call row. Keyed
+// only on the label, the whole block dropped out of the import with no
+// error. So a row also counts as an anchor when
+// column A is blank, the row above is a name, and the row below is an
+// FTE ("0.5", "0.5 FTE", "Casual"). Only above the first section after
+// the consultants (LOCUMS, else PHO, else Interns): further down the
+// intern rows have the same name / blank / FTE shape. With no such
+// section found, nothing extra is read.
+const CONSULTANT_FTE_LABEL_RE = /^(\d+(\.\d+)?\s*(FTE)?|casual)$/i;
+
+function consultantSectionEnd(rows) {
+  const locums = rows.findIndex(row => row.some(cell => (cell || '').toString().trim().toUpperCase() === 'LOCUMS'));
+  if (locums !== -1) return locums;
+  const pho = findLabeledWeekHeaderRow(rows, /^PHO$/i);
+  if (pho !== undefined) return pho;
+  const interns = findLabeledWeekHeaderRow(rows, /^Interns$/i);
+  return interns !== undefined ? interns : -1;
+}
+
+export function findUnlabelledConsultantAnchors(rows) {
+  const end = consultantSectionEnd(rows);
+  const anchors = [];
+  for (let r = 1; r < end - 1; r++) {
+    const own = (rows[r][0] || '').toString().trim();
+    const above = (rows[r - 1][0] || '').toString().replace(/\s+/g, ' ').trim();
+    const below = (rows[r + 1][0] || '').toString().trim();
+    if (own || !isPersonLabel(above) || /^Week\s+\d/i.test(above)) continue;
+    if (CONSULTANT_FTE_LABEL_RE.test(below)) anchors.push(r);
+  }
+  return anchors;
 }
 
 // Top-level entry point — pass the parsed workbook (from XLSX.read on an
