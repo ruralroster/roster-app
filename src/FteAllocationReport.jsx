@@ -212,6 +212,9 @@ export default function FteAllocationReport({ departmentId, departmentName, staf
             {summary.map(s => <p key={s.key}>{s.text}</p>)}
           </div>
           {result.periods.length > 1 && (
+            <p data-no-export className="text-[11px] text-gray-500 mb-1">Tap or click a bar for its breakdown.</p>
+          )}
+          {result.periods.length > 1 && (
             <div className="mb-5 flex flex-wrap gap-6">
               <FteStackedBars periods={result.periods} group="smo" label="SMO" includeLeave={includeLeave} />
               <FteStackedBars periods={result.periods} group="nonSmo" label="Non-SMO" includeLeave={includeLeave} />
