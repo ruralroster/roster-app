@@ -44,7 +44,7 @@ test('Settings opens on the grouped list with search', async () => {
 const CONTENT = {
   'excel-import': 'Roster format',
   'excel-export': 'Number of weeks',
-  'week-templates': 'Add Template',
+  'week-templates': 'Save week as template',
   'jobs': 'Jobs',
   'leave-requests': 'Add leave',
 };

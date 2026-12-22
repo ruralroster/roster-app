@@ -1731,6 +1731,32 @@ export async function updateStaffActivityRestrictions(staffId, activityIds) {
   }
 }
 
+// Staff activity restrictions are stored by activity NAME (the weekly
+// offers and volunteering emails and the staff app match on it), so a
+// renamed activity has to be renamed in every restriction too, or people
+// quietly lose the restriction. Returns how many staff were updated and
+// how many updates failed.
+export async function renameActivityInStaffRestrictions(departmentId, oldName, newName) {
+  if (!departmentId || !oldName || !newName || oldName === newName) return { updated: 0, failed: 0, error: null };
+  try {
+    const { data: staff, error } = await supabase
+      .from('staff')
+      .select('staff_id, activity_restrictions')
+      .eq('department_id', departmentId);
+    if (error) throw error;
+
+    const affected = (staff || []).filter(st => (st.activity_restrictions || []).includes(oldName));
+    const results = await Promise.all(affected.map(st => updateStaffActivityRestrictions(
+      st.staff_id,
+      [...new Set((st.activity_restrictions || []).map(n => (n === oldName ? newName : n)))]
+    )));
+    const failed = results.filter(r => r.error).length;
+    return { updated: affected.length - failed, failed, error: null };
+  } catch (err) {
+    return { updated: 0, failed: 0, error: err };
+  }
+}
+
 export async function getStaffActivityMatrix(departmentId) {
   console.log('getStaffActivityMatrix called', departmentId);
   

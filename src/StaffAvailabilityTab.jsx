@@ -16,11 +16,14 @@ import {
   updateStaffPositionId,
   updateStaffCostCentre,
   updateStaffAdvancedSkills,
+  updateStaffActivityRestrictions,
+  updateStaffCoffeeOrder,
   updateStaffLeavingDate,
   getBookingsAfter,
   clearBookingsAfter,
   getStaffLeaveDays,
 } from './supabaseClient';
+import CoffeePicker from './CoffeePicker';
 import { leaveBlockHoursPerDay, formatHours, FULL_TIME_HOURS_PER_WEEK } from './fteFortnight';
 import { leaveBlocks } from './leaveBlocks';
 import {
@@ -67,7 +70,7 @@ function getMondayOfWeek(date) {
   return d;
 }
 
-export default function StaffAvailabilityTab({ departmentId, staffList = [], leaveTypes = [], advancedSkills = [], staffRanks = [], onStaffChanged }) {
+export default function StaffAvailabilityTab({ departmentId, staffList = [], leaveTypes = [], advancedSkills = [], staffRanks = [], activities = [], onStaffChanged }) {
   const [selectedStaffId, setSelectedStaffId] = useState('');
   const [weekStartDate, setWeekStartDate] = useState(() => startOfWeek(new Date()));
   const [availabilityMap, setAvailabilityMap] = useState({});
@@ -86,6 +89,8 @@ export default function StaffAvailabilityTab({ departmentId, staffList = [], lea
   const [rankOverrides, setRankOverrides] = useState({});
   const [savingRank, setSavingRank] = useState(false);
   const [savingAdvancedSkills, setSavingAdvancedSkills] = useState(false);
+  const [savingActivities, setSavingActivities] = useState(false);
+  const [savingCoffee, setSavingCoffee] = useState(false);
   const [nameOverrides, setNameOverrides] = useState({});
   const [savingName, setSavingName] = useState(false);
   const [emailOverrides, setEmailOverrides] = useState({});
@@ -354,6 +359,46 @@ export default function StaffAvailabilityTab({ departmentId, staffList = [], lea
       setError(`Failed to update advanced skills: ${err.message}`);
     } finally {
       setSavingAdvancedSkills(false);
+    }
+  };
+
+  // Activities a person can be offered. Stored as the names they CAN'T do
+  // (staff.activity_restrictions), which the weekly offers and volunteering
+  // emails and the staff app read; renaming an activity renames these too
+  // (see handleUpdateActivity in officer-roster-view-supabase.jsx). This
+  // used to be its own "What each person does" settings page.
+  const handleToggleActivity = async (activityName) => {
+    if (!selectedStaffId) return;
+    const current = selectedStaff?.activity_restrictions || [];
+    const next = current.includes(activityName)
+      ? current.filter(n => n !== activityName)
+      : [...current, activityName];
+
+    setSavingActivities(true);
+    try {
+      const { error: saveError } = await updateStaffActivityRestrictions(selectedStaffId, next);
+      if (saveError) throw saveError;
+      if (onStaffChanged) await onStaffChanged();
+      setError(null);
+    } catch (err) {
+      setError(`Failed to update activities: ${err.message}`);
+    } finally {
+      setSavingActivities(false);
+    }
+  };
+
+  const handleCoffeeOrderChange = async (coffeeOrder) => {
+    if (!selectedStaffId) return;
+    setSavingCoffee(true);
+    try {
+      const { error: saveError } = await updateStaffCoffeeOrder(selectedStaffId, coffeeOrder);
+      if (saveError) throw saveError;
+      if (onStaffChanged) await onStaffChanged();
+      setError(null);
+    } catch (err) {
+      setError(`Failed to update coffee order: ${err.message}`);
+    } finally {
+      setSavingCoffee(false);
     }
   };
 
@@ -1020,6 +1065,63 @@ export default function StaffAvailabilityTab({ departmentId, staffList = [], lea
                 })}
               </div>
             )}
+          </div>
+
+          <div className="mb-4">
+            <label className="block text-xs font-semibold text-gray-600 uppercase mb-2">Activities they can be offered</label>
+            {activities.length === 0 ? (
+              <p className="text-xs text-gray-500">No activities set up yet. Add them under Department set-up &gt; Activities in Settings.</p>
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-2">
+                  {activities.map(activity => {
+                    const checked = !(selectedStaff?.activity_restrictions || []).includes(activity.name);
+                    return (
+                      <label
+                        key={activity.activity_id}
+                        className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition ${
+                          checked ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white border-gray-300 text-gray-500 line-through hover:bg-gray-50'
+                        } ${savingActivities ? 'opacity-50 pointer-events-none' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleToggleActivity(activity.name)}
+                          disabled={savingActivities}
+                          className="hidden"
+                        />
+                        {activity.name}
+                      </label>
+                    );
+                  })}
+                </div>
+                <p className="text-xs text-gray-500 mt-1">Blue = can be offered this work. Tap to switch.</p>
+                {(() => {
+                  const known = new Set(activities.map(a => a.name));
+                  const stale = (selectedStaff?.activity_restrictions || []).filter(n => !known.has(n));
+                  if (stale.length === 0) return null;
+                  return (
+                    <p className="text-xs text-amber-700 mt-1">
+                      Also blocked from {stale.join(', ')}, which {stale.length === 1 ? 'is' : 'are'} no longer an activity.{' '}
+                      {stale.map(n => (
+                        <button key={n} onClick={() => handleToggleActivity(n)} disabled={savingActivities} className="underline font-semibold mr-1">
+                          Clear {n}
+                        </button>
+                      ))}
+                    </p>
+                  );
+                })()}
+              </>
+            )}
+          </div>
+
+          <div className="mb-4">
+            <label className="block text-xs font-semibold text-gray-600 uppercase mb-2">Coffee order</label>
+            <CoffeePicker
+              value={selectedStaff?.coffee_order}
+              disabled={savingCoffee}
+              onSave={handleCoffeeOrderChange}
+            />
           </div>
 
           <div className="mb-4">
