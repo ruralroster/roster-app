@@ -1,4 +1,4 @@
-import { fteAllocation, fteGroupFor, payFortnightsBetween, fteSummary } from './fteAllocation';
+import { fteAllocation, fteGroupFor, payFortnightsBetween, periodsBetween, unitRange, fteSummary } from './fteAllocation';
 
 const ranks = [
   { rank: 'SMO', requires_supervision: false },
@@ -35,6 +35,23 @@ describe('payFortnightsBetween', () => {
       ['2026-12-10', '2026-12-20', 11, true],
       ['2026-12-21', '2027-01-03', 14, false],
       ['2027-01-04', '2027-01-05', 2, true],
+    ]);
+  });
+});
+
+describe('weeks', () => {
+  it('runs Monday to Sunday, two to each pay fortnight', () => {
+    expect(unitRange('2026-12-07', 'week')).toEqual({ from: '2026-12-07', to: '2026-12-13' });
+    expect(unitRange('2026-12-20', 'week')).toEqual({ from: '2026-12-14', to: '2026-12-20' });
+    expect(unitRange('2026-12-20')).toEqual({ from: '2026-12-07', to: '2026-12-20' });
+  });
+  it('splits a period into weeks, clipping the ends', () => {
+    const p = periodsBetween('2026-12-10', '2026-12-29', 'week');
+    expect(p.map(x => [x.from, x.to, x.days, x.partial, x.fortnightFrom])).toEqual([
+      ['2026-12-10', '2026-12-13', 4, true, '2026-12-07'],
+      ['2026-12-14', '2026-12-20', 7, false, '2026-12-07'],
+      ['2026-12-21', '2026-12-27', 7, false, '2026-12-21'],
+      ['2026-12-28', '2026-12-29', 2, true, '2026-12-21'],
     ]);
   });
 });
@@ -86,6 +103,23 @@ describe('fteAllocation', () => {
     expect(periods[1].fte.smo.locum).toBeCloseTo(11 / 44);
     expect(total.days).toBe(14);
     expect(total.fte.smo.staff).toBeCloseTo(33 / 88);
+  });
+
+  it('splits by week when asked, and the two weeks average to the fortnight', () => {
+    const args = { staff, rankRows: ranks, bookings, visitors, fromStr: FROM, toStr: TO, includeLeave: true, fullTimeHoursPerWeek: 44 };
+    const fortnight = fteAllocation(args);
+    const weekly = fteAllocation({ ...args, unit: 'week' });
+    expect(weekly.periods.map(p => [p.from, p.to, p.partial])).toEqual([['2026-12-07', '2026-12-13', false], ['2026-12-14', '2026-12-20', false]]);
+    // SMO staff: 5 x 11 h in week 1 of a 44 h week; 3 x 11 h in week 2
+    expect(weekly.periods[0].fte.smo.staff).toBeCloseTo(55 / 44);
+    expect(weekly.periods[1].fte.smo.staff).toBeCloseTo(33 / 44);
+    for (const g of ['smo', 'nonSmo']) {
+      const avg = (weekly.periods[0].fte[g].total + weekly.periods[1].fte[g].total) / 2;
+      expect(avg).toBeCloseTo(fortnight.periods[0].fte[g].total);
+    }
+    expect(weekly.total.fte.all.total).toBeCloseTo(fortnight.total.fte.all.total);
+    expect(fteSummary(weekly)[0].text).toContain('(2 weeks)');
+    expect(fteSummary(weekly)[0].text).toContain('Lowest week:');
   });
 
   it('writes a summary per group', () => {

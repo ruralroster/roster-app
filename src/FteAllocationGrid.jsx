@@ -1,5 +1,5 @@
 import React from 'react';
-import { FTE_ROWS, FTE_GROUPS, fteText, periodLabel } from './fteAllocation';
+import { FTE_ROWS, FTE_GROUPS, fteText, periodLabel, fteUnit } from './fteAllocation';
 
 // One period's FTE (fteAllocation.js) as a small grid: Staff / Locum /
 // Leave down the side, SMO / Non-SMO / All across, totals at the foot.
@@ -11,7 +11,7 @@ export default function FteAllocationGrid({ period, includeLeave, title }) {
     <div className="text-xs">
       <p className="text-gray-500 mb-0.5">
         {title || periodLabel(period)}
-        {period.partial && <span className="text-amber-700"> (part fortnight)</span>}
+        {period.partial && <span className="text-amber-700"> (part {fteUnit(period.unit).key === 'week' ? 'week' : 'fortnight'})</span>}
       </p>
       <table className="border-collapse">
         <thead>

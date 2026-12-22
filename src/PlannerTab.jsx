@@ -52,8 +52,9 @@ import {
 import { payFortnightRange, fortnightLoad, fteFull, hoursBooked, leaveDayHours, formatHours, FULL_TIME_HOURS_PER_WEEK, FTE_FULL_LABEL } from './fteFortnight';
 import { buildFairness, exposureKey, formatFairShare, isCasual } from './fairness';
 import { suggestFill, patternProblem, shiftsByPerson } from './autoFill';
-import { fteAllocation } from './fteAllocation';
+import { fteAllocation, unitRange, fteUnit, FTE_UNITS } from './fteAllocation';
 import FteAllocationGrid from './FteAllocationGrid';
+import useFteUnit from './useFteUnit';
 
 // ============================================================
 // PLANNER — Officer view tab
@@ -147,6 +148,7 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
   const [fortnightVisitors, setFortnightVisitors] = useState([]);
   // FTE rostered box: whether leave adds into the totals (off: who's working).
   const [includeLeaveInFte, setIncludeLeaveInFte] = useState(false);
+  const [fteUnitKey, setFteUnitKey] = useFteUnit();
   // This department's staff at other Rstar sites (site and hours only), so
   // booking and Suggest keep 10 hours' rest across sites.
   const [otherSite, setOtherSite] = useState([]);
@@ -1131,7 +1133,7 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
   };
 
   // FTE rostered (the top of the Fill step), split SMO / non-SMO, for each
-  // whole pay fortnight the days shown fall in (fteAllocation.js — the same
+  // whole pay fortnight (or whole week, if picked) the days shown fall in (fteAllocation.js — the same
   // sums as Settings > Reports & Compliance > FTE allocation). On call isn't
   // counted. Goes up as places are booked.
   const fteRostered = useMemo(() => fteAllocation({
@@ -1139,11 +1141,13 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
     rankRows,
     bookings: fortnightBookings,
     visitors: fortnightVisitors,
-    fromStr: payFortnightRange(startStr).from,
-    toStr: payFortnightRange(endStr).to,
+    fromStr: unitRange(startStr, fteUnitKey).from,
+    toStr: unitRange(endStr, fteUnitKey).to,
     includeLeave: includeLeaveInFte,
     fullTimeHoursPerWeek: FULL_TIME_HOURS_PER_WEEK,
-  }), [refData.staff, rankRows, fortnightBookings, fortnightVisitors, startStr, endStr, includeLeaveInFte]);
+    unit: fteUnitKey,
+  }), [refData.staff, rankRows, fortnightBookings, fortnightVisitors, startStr, endStr, includeLeaveInFte, fteUnitKey]);
+  const fteU = fteUnit(fteUnitKey);
 
   const renderDuties = (dateStr) => {
     if (dutyTypes.length === 0) return null;
@@ -1323,7 +1327,15 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
       {mode === 'fill' && fteRostered.periods.length > 0 && (
         <div className="bg-white rounded-lg shadow-sm p-3 mb-3 text-sm">
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mb-2">
-            <p className="text-xs font-semibold text-gray-700">FTE rostered by pay fortnight</p>
+            <p className="text-xs font-semibold text-gray-700">FTE rostered by {fteU.label}</p>
+            <select
+              value={fteUnitKey}
+              onChange={(e) => setFteUnitKey(e.target.value)}
+              className="px-1.5 py-0.5 text-xs border border-gray-300 rounded"
+              aria-label="Split FTE totals by"
+            >
+              {Object.values(FTE_UNITS).map(x => <option key={x.key} value={x.key}>{x.whole}</option>)}
+            </select>
             <label className="text-xs text-gray-700 flex items-center gap-1.5">
               <input type="checkbox" checked={includeLeaveInFte} onChange={(e) => setIncludeLeaveInFte(e.target.checked)} className="w-3.5 h-3.5 accent-blue-600" />
               Include leave in rostered totals
@@ -1332,7 +1344,7 @@ export default function PlannerTab({ departmentId, refData, onWeekTemplatesChang
           <div className="flex flex-wrap items-start gap-6">
             {fteRostered.periods.map(p => <FteAllocationGrid key={p.from} period={p} includeLeave={includeLeaveInFte} />)}
           </div>
-          <p className="text-[11px] text-gray-500 mt-2 max-w-2xl">Hours booked ÷ a full-time fortnight ({FULL_TIME_HOURS_PER_WEEK * 2} h = 1.0), over the whole pay fortnight, not just the days shown. SMO: a rank that doesn't need supervision. Locum: anyone with no FTE, and visitors on cards, in the column for their grade. On staff: FTE of current staff. On call isn't counted.</p>
+          <p className="text-[11px] text-gray-500 mt-2 max-w-2xl">Hours booked ÷ a full-time {fteU.key === 'week' ? 'week' : 'fortnight'} ({FULL_TIME_HOURS_PER_WEEK * (fteU.days / 7)} h = 1.0), over the whole {fteU.label}, not just the days shown. SMO: a rank that doesn't need supervision. Locum: anyone with no FTE, and visitors on cards, in the column for their grade. On staff: FTE of current staff. On call isn't counted.</p>
         </div>
       )}
 
