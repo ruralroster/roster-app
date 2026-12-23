@@ -197,6 +197,9 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
   const noteFields = () => ({
     staffName,
     variationLabel: variationLabel(completedCall, dutyTypes),
+    forLabel: variationFor(completedCall, dutyTypes),
+    rosteredStart: completedCall.shifts?.start_time,
+    rosteredEnd: completedCall.shifts?.end_time,
     startedAt: completedCall.started_at,
     endedAt: completedCall.ended_at,
     patients,
@@ -213,7 +216,7 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
   const handleEmailEso = async () => {
     const f = noteFields();
     downloadTextFile(callbackNoteFilename(completedCall.started_at, ref), 'text/plain', buildCallbackNoteText(f));
-    const email = buildEsoEmail(staffName, [{ ref, kind: completedCall.kind, label: variationFor(completedCall, dutyTypes), startedAt: f.startedAt, endedAt: f.endedAt, patients: f.patients }]);
+    const email = buildEsoEmail(staffName, [{ ref, kind: completedCall.kind, label: variationFor(completedCall, dutyTypes), startedAt: f.startedAt, endedAt: f.endedAt, rosteredStart: f.rosteredStart, rosteredEnd: f.rosteredEnd, patients: f.patients }]);
     // Marked first: opening the email app can pause this page.
     if (completedCall.callback_id) await markMyVariationsSent([completedCall.callback_id]);
     window.location.href = mailtoHref(esoEmail, email);
