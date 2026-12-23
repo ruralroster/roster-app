@@ -14,7 +14,7 @@ const SNOOZE_KEY = 'rstar-variations-reminder-later';
 
 export default function VariationsReminder({ staffId, staffName, esoEmail, dutyTypes }) {
   const [unsent, setUnsent] = useState(null);
-  const [details, setDetails] = useState({}); // ref -> { mrn, surname, firstName }, from their files
+  const [details, setDetails] = useState({}); // ref -> { patients: ['1234567', ...] }, from their files
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -46,7 +46,7 @@ export default function VariationsReminder({ staffId, staffName, esoEmail, dutyT
     for (const file of Array.from(e.target.files || [])) {
       try {
         for (const line of parseEsoSummaryLines(await file.text())) {
-          if (line.ref && (line.mrn || line.surname || line.firstName)) found[line.ref] = { mrn: line.mrn, surname: line.surname, firstName: line.firstName };
+          if (line.ref && line.patients.length) found[line.ref] = { patients: line.patients };
         }
       } catch { /* not a text file: skip */ }
     }
@@ -57,7 +57,7 @@ export default function VariationsReminder({ staffId, staffName, esoEmail, dutyT
   const send = async () => {
     const variations = unsent.map(c => {
       const ref = variationRef(c.callback_id);
-      return { ref, kind: c.kind, label: variationFor(c, dutyTypes), startedAt: c.started_at, endedAt: c.ended_at, ...(details[ref] || {}) };
+      return { ref, kind: c.kind, label: variationFor(c, dutyTypes), startedAt: c.started_at, endedAt: c.ended_at, rosteredStart: c.shifts?.start_time, rosteredEnd: c.shifts?.end_time, ...(details[ref] || {}) };
     });
     await markMyVariationsSent(unsent.map(c => c.callback_id));
     setOpen(false);

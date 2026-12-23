@@ -4088,7 +4088,7 @@ export async function getMyOpenCallback(staffId) {
   try {
     const { data, error } = await supabase
       .from('callbacks')
-      .select('*, shifts(name)')
+      .select('*, shifts(name, start_time, end_time)')
       .eq('staff_id', staffId)
       .is('ended_at', null)
       .maybeSingle();
@@ -4110,7 +4110,7 @@ export async function startCallback(departmentId, staffId, { kind, dutyDate, dut
     const { data, error } = await supabase
       .from('callbacks')
       .insert([row])
-      .select('*, shifts(name)')
+      .select('*, shifts(name, start_time, end_time)')
       .single();
 
     return { data, error };
@@ -4125,7 +4125,7 @@ export async function completeCallback(callbackId, endedAt = new Date()) {
       .from('callbacks')
       .update({ ended_at: new Date(endedAt).toISOString() })
       .eq('callback_id', callbackId)
-      .select('*, shifts(name)')
+      .select('*, shifts(name, start_time, end_time)')
       .single();
 
     return { data, error };
@@ -4146,7 +4146,7 @@ export async function updateCallbackTimes(callbackId, startedAt, endedAt) {
         edited_at: new Date().toISOString(),
       })
       .eq('callback_id', callbackId)
-      .select('*, shifts(name)')
+      .select('*, shifts(name, start_time, end_time)')
       .single();
 
     return { data, error };
@@ -4169,7 +4169,7 @@ export async function getMyCallbacks(staffId) {
   try {
     const { data, error } = await supabase
       .from('callbacks')
-      .select('*, shifts(name)')
+      .select('*, shifts(name, start_time, end_time)')
       .eq('staff_id', staffId)
       .not('ended_at', 'is', null)
       .order('started_at', { ascending: false });
@@ -7229,7 +7229,7 @@ export async function createDepartment(name) {
 // (details_sent_at), and marking them sent. Times only; patient details
 // never come here.
 export async function getMyUnsentVariations(staffId) {
-  const { data, error } = await supabase.from('callbacks').select('*, shifts(name)')
+  const { data, error } = await supabase.from('callbacks').select('*, shifts(name, start_time, end_time)')
     .eq('staff_id', staffId).not('ended_at', 'is', null).is('details_sent_at', null).order('started_at');
   return { data: data || [], error };
 }
