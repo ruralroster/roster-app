@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { PhoneCall, PhoneOff, AlertCircle, Loader, Download, X, Moon, Trash2, Pencil, Clock, Mail } from 'lucide-react';
+import { PhoneCall, PhoneOff, AlertCircle, Loader, Download, X, Moon, Trash2, Pencil, Clock, Mail, Plus } from 'lucide-react';
 import {
   getMyVariationOptions,
   getMyOpenCallback,
@@ -29,9 +29,12 @@ import {
   variationFor,
   overtimeStartMode,
   VARIATION_KIND_LABEL,
+  MAX_PATIENTS,
 } from './callbackUtils';
 import { buildCsv, downloadTextFile } from './icsExport';
 import { toLocalDateStr } from './dateUtils';
+
+const EMPTY_PATIENT = { mrn: '', surname: '', firstName: '' };
 
 const VARIATION_CSV_COLUMNS = [
   { header: 'Date', value: c => formatCallDate(c.started_at) },
@@ -64,12 +67,11 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
   const [now, setNow] = useState(() => new Date());
 
   // Stop flow: 'confirm-short' (under 15 min: keep or discard?)
-  // → 'patient' (optional MRN/name, downloaded only) → fatigue notice.
+  // → 'patient' (optional MRN/name for each patient, up to MAX_PATIENTS,
+  // downloaded or emailed only) → fatigue notice.
   const [completeStep, setCompleteStep] = useState(null);
   const [completedCall, setCompletedCall] = useState(null); // { started_at, ended_at, callback_id? }
-  const [mrn, setMrn] = useState('');
-  const [surname, setSurname] = useState('');
-  const [firstName, setFirstName] = useState('');
+  const [patients, setPatients] = useState([EMPTY_PATIENT]);
   const [fatigueUntil, setFatigueUntil] = useState(null);
   // Overtime tapped after the shift ended: { start, end } until they say
   // whether it began at the shift end or only now.
@@ -170,9 +172,7 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
     setError(null);
     setOpenCall(null);
     setCompletedCall(data);
-    setMrn('');
-    setSurname('');
-    setFirstName('');
+    setPatients([EMPTY_PATIENT]);
     setCompleteStep('patient');
     onRecorded?.();
   };
@@ -199,9 +199,7 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
     variationLabel: variationLabel(completedCall, dutyTypes),
     startedAt: completedCall.started_at,
     endedAt: completedCall.ended_at,
-    mrn: mrn.trim(),
-    surname: surname.trim(),
-    firstName: firstName.trim(),
+    patients,
     ref,
     kind: completedCall.kind,
   });
@@ -215,7 +213,7 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
   const handleEmailEso = async () => {
     const f = noteFields();
     downloadTextFile(callbackNoteFilename(completedCall.started_at, ref), 'text/plain', buildCallbackNoteText(f));
-    const email = buildEsoEmail(staffName, [{ ref, kind: completedCall.kind, label: variationFor(completedCall, dutyTypes), startedAt: f.startedAt, endedAt: f.endedAt, mrn: f.mrn, surname: f.surname, firstName: f.firstName }]);
+    const email = buildEsoEmail(staffName, [{ ref, kind: completedCall.kind, label: variationFor(completedCall, dutyTypes), startedAt: f.startedAt, endedAt: f.endedAt, patients: f.patients }]);
     // Marked first: opening the email app can pause this page.
     if (completedCall.callback_id) await markMyVariationsSent([completedCall.callback_id]);
     window.location.href = mailtoHref(esoEmail, email);
@@ -223,13 +221,20 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
   };
 
   const finishPatientStep = () => {
-    setMrn('');
-    setSurname('');
-    setFirstName('');
+    setPatients([EMPTY_PATIENT]);
     setFatigueUntil(fatigueReturnTime(completedCall.ended_at));
     setCompletedCall(null);
     setCompleteStep(null);
   };
+
+  const setPatientField = (i, field, value) =>
+    setPatients(prev => prev.map((p, j) => (j === i ? { ...p, [field]: value } : p)));
+  const removePatient = (i) => setPatients(prev => prev.filter((_, j) => j !== i));
+  const addPatient = () => setPatients(prev => (prev.length < MAX_PATIENTS ? [...prev, EMPTY_PATIENT] : prev));
+  // The plus shows once the last patient has something in it.
+  const lastPatient = patients[patients.length - 1];
+  const canAddPatient = patients.length < MAX_PATIENTS
+    && !!(lastPatient.mrn.trim() || lastPatient.surname.trim() || lastPatient.firstName.trim());
 
   const fatigueNotice = fatigueUntil && (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-indigo-900/90 p-6" onClick={() => setFatigueUntil(null)}>
@@ -247,7 +252,7 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
 
   const completeModal = completeStep && completedCall && (
     <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-      <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
+      <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6 max-h-[90vh] overflow-y-auto">
         {completeStep === 'confirm-short' ? (
           <>
             <h2 className="text-xl font-bold text-gray-900 mb-2">Under 15 minutes</h2>
@@ -286,19 +291,41 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
                 : <>Optional: which patient was this for? This is <span className="font-semibold">only saved to a text file on this phone</span> — the app never stores patient details.</>}
               {ref && <span className="block mt-1">Reference: <span className="font-mono font-semibold">{ref}</span></span>}
             </p>
-            <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">MRN</label>
-            <input value={mrn} onChange={e => setMrn(e.target.value)} inputMode="numeric" autoComplete="off" className="w-full px-3 py-2 border border-gray-300 rounded-lg mb-3" />
-            <p className="text-xs text-gray-500 text-center mb-3">or</p>
-            <div className="flex gap-2 mb-6">
-              <div className="flex-1">
-                <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">Last name</label>
-                <input value={surname} onChange={e => setSurname(e.target.value)} autoComplete="off" className="w-full px-3 py-2 border border-gray-300 rounded-lg" />
+            {patients.map((p, i) => (
+              <div key={i} className={patients.length > 1 ? 'border border-gray-200 rounded-lg p-3 mb-3' : ''}>
+                {patients.length > 1 && (
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-sm font-semibold text-gray-800">Patient {i + 1}</span>
+                    <button onClick={() => removePatient(i)} className="p-1 text-gray-400 hover:text-red-600 hover:bg-gray-100 rounded-lg" aria-label={`Remove patient ${i + 1}`}>
+                      <X size={16} />
+                    </button>
+                  </div>
+                )}
+                <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">MRN</label>
+                <input value={p.mrn} onChange={e => setPatientField(i, 'mrn', e.target.value)} inputMode="numeric" autoComplete="off" className="w-full px-3 py-2 border border-gray-300 rounded-lg mb-3" />
+                <p className="text-xs text-gray-500 text-center mb-3">or</p>
+                <div className={`flex gap-2 ${patients.length > 1 ? '' : 'mb-3'}`}>
+                  <div className="flex-1">
+                    <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">Last name</label>
+                    <input value={p.surname} onChange={e => setPatientField(i, 'surname', e.target.value)} autoComplete="off" className="w-full px-3 py-2 border border-gray-300 rounded-lg" />
+                  </div>
+                  <div className="flex-1">
+                    <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">First name</label>
+                    <input value={p.firstName} onChange={e => setPatientField(i, 'firstName', e.target.value)} autoComplete="off" className="w-full px-3 py-2 border border-gray-300 rounded-lg" />
+                  </div>
+                </div>
               </div>
-              <div className="flex-1">
-                <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">First name</label>
-                <input value={firstName} onChange={e => setFirstName(e.target.value)} autoComplete="off" className="w-full px-3 py-2 border border-gray-300 rounded-lg" />
-              </div>
-            </div>
+            ))}
+            {canAddPatient && (
+              <button onClick={addPatient} className="w-full mb-3 py-2 border border-dashed border-gray-400 rounded-lg text-sm text-gray-700 hover:bg-gray-50 flex items-center justify-center gap-2">
+                <Plus size={16} />
+                Add another patient
+              </button>
+            )}
+            {patients.length >= MAX_PATIENTS && (
+              <p className="text-xs text-gray-500 text-center mb-3">Up to {MAX_PATIENTS} patients per variation.</p>
+            )}
+            <div className="mb-3" />
             {esoEmail && (
               <button
                 onClick={handleEmailEso}

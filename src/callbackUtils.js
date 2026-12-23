@@ -142,20 +142,61 @@ export function variationRef(callbackId) {
 const clean = (v) => String(v ?? '').replace(/[|\r\n]+/g, ' ').trim();
 const isoDate = (d) => toLocalDateStr(new Date(d));
 
-// The one machine-readable line each email and text file carries, for the
-// ESO's collator: RSTAR|ref|type|date|start|end|minutes|staff|for|MRN|surname|first name.
-export function esoSummaryLine({ ref, kind, label, startedAt, endedAt, staffName, mrn, surname, firstName }) {
-  const minutes = Math.round((new Date(endedAt) - new Date(startedAt)) / 60000);
-  return ['RSTAR', ref, kindLabel(kind), isoDate(startedAt), formatClock(startedAt), formatClock(endedAt), minutes,
-    clean(staffName), clean(label), clean(mrn), clean(surname).toUpperCase(), clean(firstName)].join('|');
+// Up to this many patients can go on one variation (Ben, 2026-12-23): an
+// overtime or callback can cover several.
+export const MAX_PATIENTS = 10;
+
+const hasPatient = (p) => !!(p && (clean(p.mrn) || clean(p.surname) || clean(p.firstName)));
+
+// A variation's patients as a list: from `patients` if given, otherwise the
+// single mrn/surname/firstName it used to carry. Blank entries dropped,
+// at most MAX_PATIENTS.
+export function patientsOf(v) {
+  const list = Array.isArray(v?.patients) ? v.patients : [{ mrn: v?.mrn, surname: v?.surname, firstName: v?.firstName }];
+  return list.filter(hasPatient)
+    .map(p => ({ mrn: clean(p.mrn), surname: clean(p.surname), firstName: clean(p.firstName) }))
+    .slice(0, MAX_PATIENTS);
 }
 
-// A text file's (or email's) RSTAR line back into its parts; null if none.
+// "MRN 1234567 · SMITH, Jane" (either part may be missing).
+export function formatPatient(p) {
+  const name = (p.surname || p.firstName) && [String(p.surname || '').toUpperCase(), p.firstName].filter(Boolean).join(', ');
+  return [p.mrn && `MRN ${p.mrn}`, name].filter(Boolean).join(' · ');
+}
+
+// The one machine-readable line each email and text file carries, for the
+// ESO's collator: RSTAR|ref|type|date|start|end|minutes|staff|for|MRN|surname|first name.
+// More than one patient: the first stays in those last three columns, so a
+// collator that reads 12 columns still works, and each further patient adds
+// three more columns (MRN|surname|first name) on the end.
+export function esoSummaryLine({ ref, kind, label, startedAt, endedAt, staffName, ...rest }) {
+  const minutes = Math.round((new Date(endedAt) - new Date(startedAt)) / 60000);
+  const patients = patientsOf(rest);
+  const cols = (patients.length ? patients : [{}]).flatMap(p => [clean(p.mrn), clean(p.surname).toUpperCase(), clean(p.firstName)]);
+  return ['RSTAR', ref, kindLabel(kind), isoDate(startedAt), formatClock(startedAt), formatClock(endedAt), minutes,
+    clean(staffName), clean(label), ...cols].join('|');
+}
+
+// A text file's (or email's) RSTAR lines back into their parts. mrn,
+// surname and firstName are the first patient's; patients has them all.
 export function parseEsoSummaryLines(text) {
   return String(text || '').split(/\r?\n/).map(l => l.trim()).filter(l => l.startsWith('RSTAR|')).map(l => {
-    const [, ref, type, date, start, end, minutes, staff, what, mrn, surname, firstName] = l.split('|');
-    return { ref, type, date, start, end, minutes: Number(minutes) || 0, staff, what, mrn, surname, firstName };
+    const [, ref, type, date, start, end, minutes, staff, what, ...rest] = l.split('|');
+    const patients = [];
+    for (let i = 0; i < rest.length && patients.length < MAX_PATIENTS; i += 3) {
+      const p = { mrn: rest[i] || '', surname: rest[i + 1] || '', firstName: rest[i + 2] || '' };
+      if (hasPatient(p)) patients.push(p);
+    }
+    const [mrn = '', surname = '', firstName = ''] = rest;
+    return { ref, type, date, start, end, minutes: Number(minutes) || 0, staff, what, mrn, surname, firstName, patients };
   });
+}
+
+// The patient lines of the email and text file: one patient on one line as
+// before, several numbered on their own lines.
+function patientLines(patients) {
+  if (patients.length <= 1) return [`Patient: ${patients[0] ? formatPatient(patients[0]) : 'not given'}`];
+  return [`Patients (${patients.length}):`, ...patients.map((p, i) => `  ${i + 1}. ${formatPatient(p)}`)];
 }
 
 // The email to the department's ESO for one or more variations: subject
@@ -165,21 +206,19 @@ export function buildEsoEmail(staffName, variations) {
   const subject = variations.length === 1
     ? `Pay variation ${first.ref}: ${kindLabel(first.kind)}, ${formatCallDate(first.startedAt)}`
     : `Pay variations: ${variations.length} from ${staffName || 'me'}`;
-  const blocks = variations.map(v => {
-    const patient = [v.mrn && `MRN ${v.mrn}`, (v.surname || v.firstName) && [String(v.surname || '').toUpperCase(), v.firstName].filter(Boolean).join(', ')].filter(Boolean).join(' · ');
-    return [
-      `${v.ref} · ${kindLabel(v.kind)}${v.label ? ` (${v.label})` : ''}`,
-      `${formatCallDate(v.startedAt)}, ${formatClock(v.startedAt)}–${formatClock(v.endedAt)} (${formatDuration(new Date(v.endedAt) - new Date(v.startedAt))})`,
-      `Patient: ${patient || 'not given'}`,
-      esoSummaryLine({ ...v, staffName }),
-    ].join('\n');
-  });
+  const blocks = variations.map(v => [
+    `${v.ref} · ${kindLabel(v.kind)}${v.label ? ` (${v.label})` : ''}`,
+    `${formatCallDate(v.startedAt)}, ${formatClock(v.startedAt)}–${formatClock(v.endedAt)} (${formatDuration(new Date(v.endedAt) - new Date(v.startedAt))})`,
+    ...patientLines(patientsOf(v)),
+    esoSummaryLine({ ...v, staffName }),
+  ].join('\n'));
   return { subject, body: `${blocks.join('\n\n')}\n\n${staffName || ''}\n` };
 }
 
 export const mailtoHref = (to, { subject, body }) => `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 
-export function buildCallbackNoteText({ staffName, variationLabel: label, startedAt, endedAt, mrn, surname, firstName, ref, kind }) {
+export function buildCallbackNoteText({ staffName, variationLabel: label, startedAt, endedAt, ref, kind, ...rest }) {
+  const patients = patientsOf(rest);
   const lines = [
     'Pay variation',
     ...(ref ? [`Ref: ${ref}`] : []),
@@ -190,9 +229,14 @@ export function buildCallbackNoteText({ staffName, variationLabel: label, starte
     `Call completed: ${formatClock(endedAt)}`,
     `Duration: ${formatDuration(new Date(endedAt) - new Date(startedAt))}`,
   ];
-  if (mrn) lines.push(`MRN: ${mrn}`);
-  if (surname || firstName) lines.push(`Patient: ${[surname?.toUpperCase(), firstName].filter(Boolean).join(', ')}`);
-  if (ref) lines.push('', esoSummaryLine({ ref, kind, label, startedAt, endedAt, staffName, mrn, surname, firstName }));
+  if (patients.length === 1) {
+    const [p] = patients;
+    if (p.mrn) lines.push(`MRN: ${p.mrn}`);
+    if (p.surname || p.firstName) lines.push(`Patient: ${[p.surname?.toUpperCase(), p.firstName].filter(Boolean).join(', ')}`);
+  } else if (patients.length > 1) {
+    lines.push(...patientLines(patients));
+  }
+  if (ref) lines.push('', esoSummaryLine({ ref, kind, label, startedAt, endedAt, staffName, patients }));
   return `${lines.join('\n')}\n`;
 }
 

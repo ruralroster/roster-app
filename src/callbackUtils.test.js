@@ -139,7 +139,7 @@ describe('editing call times', () => {
 });
 
 describe('variations to the ESO', () => {
-  const { variationRef, esoSummaryLine, parseEsoSummaryLines, buildEsoEmail, mailtoHref, callbackNoteFilename } = require('./callbackUtils');
+  const { variationRef, esoSummaryLine, parseEsoSummaryLines, buildEsoEmail, mailtoHref, callbackNoteFilename, patientsOf, MAX_PATIENTS } = require('./callbackUtils');
   const v = { ref: variationRef('4f2ka1b2-0000-0000-0000-000000000000'), kind: 'callback', label: 'ED on call', startedAt: '2026-11-24T22:40:00', endedAt: '2026-11-24T23:55:00', mrn: '1234567', surname: 'Citizen', firstName: 'Jane' };
   it('gives each variation a short reference', () => {
     expect(v.ref).toBe('V-4F2K');
@@ -154,6 +154,39 @@ describe('variations to the ESO', () => {
     expect(subject).toMatch(/V-4F2K: Callback/);
     expect(body).toMatch(/MRN 1234567 · CITIZEN, Jane/);
     expect(mailtoHref('eso@example.com', { subject, body })).toMatch(/^mailto:eso%40example\.com\?subject=/);
+  });
+  it('carries several patients, keeping the first in the original columns', () => {
+    const patients = [
+      { mrn: '1234567', surname: 'Citizen', firstName: 'Jane' },
+      { mrn: '', surname: '', firstName: '' },
+      { mrn: '7654321', surname: '', firstName: '' },
+      { mrn: '', surname: 'Bloggs', firstName: 'Joe' },
+    ];
+    const multi = { ...v, mrn: undefined, surname: undefined, firstName: undefined, patients };
+    const line = esoSummaryLine({ ...multi, staffName: 'Ann Example' });
+    expect(line).toBe('RSTAR|V-4F2K|Callback|2026-11-24|22:40|23:55|75|Ann Example|ED on call|1234567|CITIZEN|Jane|7654321||||BLOGGS|Joe');
+    const parsed = parseEsoSummaryLines(line)[0];
+    expect(parsed).toMatchObject({ mrn: '1234567', surname: 'CITIZEN', firstName: 'Jane' });
+    expect(parsed.patients).toEqual([
+      { mrn: '1234567', surname: 'CITIZEN', firstName: 'Jane' },
+      { mrn: '7654321', surname: '', firstName: '' },
+      { mrn: '', surname: 'BLOGGS', firstName: 'Joe' },
+    ]);
+    const { body } = buildEsoEmail('Ann Example', [multi]);
+    expect(body).toMatch(/Patients \(3\):\n  1\. MRN 1234567 · CITIZEN, Jane\n  2\. MRN 7654321\n  3\. BLOGGS, Joe/);
+  });
+  it('reads an old single-patient line and caps a variation at 10 patients', () => {
+    expect(parseEsoSummaryLines('RSTAR|V-1|Overtime|2026-11-24|17:00|18:00|60|A|Morning|||')[0].patients).toEqual([]);
+    const many = Array.from({ length: 12 }, (_, i) => ({ mrn: String(i + 1) }));
+    expect(patientsOf({ patients: many })).toHaveLength(MAX_PATIENTS);
+    expect(MAX_PATIENTS).toBe(10);
+  });
+  it('lists several patients in the downloaded note', () => {
+    const text = buildCallbackNoteText({ staffName: 'A', variationLabel: 'Overtime — Morning', kind: 'overtime', ref: 'V-1',
+      startedAt: '2026-11-24T17:00:00', endedAt: '2026-11-24T18:00:00',
+      patients: [{ mrn: '111', surname: '', firstName: '' }, { mrn: '', surname: 'Smith', firstName: 'Jane' }] });
+    expect(text).toContain('Patients (2):\n  1. MRN 111\n  2. SMITH, Jane');
+    expect(text).toContain('RSTAR|V-1|Overtime|2026-11-24|17:00|18:00|60|A|Overtime — Morning|111||||SMITH|Jane');
   });
   it('names the file so they sort together', () => {
     expect(callbackNoteFilename('2026-11-24T22:40:00', 'V-4F2K')).toBe('Rstar variation 2026-11-24 2240 V-4F2K.txt');
