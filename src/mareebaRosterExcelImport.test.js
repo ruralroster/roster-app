@@ -71,6 +71,13 @@ describe('Mareeba roster import', () => {
     expect(resolveMareebaCell('Pub Hol Stand Down 0745-1615', 'consultant')).toEqual({ unmapped: 'Pub Hol Stand Down' });
   });
 
+  it('keeps written hours for starts more than an hour from the standard shift', () => {
+    expect(resolveMareebaCell('ED 10:30-20:00', 'consultant').segments[0]).toMatchObject({ start: '10:30', end: '20:00' });
+    expect(resolveMareebaCell('L 1030-2030', 'rmo').segments[0]).toMatchObject({ start: '10:30', end: '20:30' });
+    expect(resolveMareebaCell('L 1230-2100', 'rmo').segments[0]).toMatchObject({ start: '12:30', end: '21:30' });
+    expect(resolveMareebaCell('GP 0700-17.30', 'consultant').segments[0]).toMatchObject({ start: '07:45', end: '17:15' });
+  });
+
   it('reads back-up cells with times and handovers', () => {
     expect(backupCellNames('0745 Cass (Prox, extra OC)')).toEqual(['Cass']);
     expect(backupCellNames('Cass  (1715-0745)')).toEqual(['Cass']);
@@ -86,7 +93,7 @@ describe('Mareeba roster import', () => {
 function decemberWorkbook(sheetName = 'Dec-Jan 27') {
   const rows = [
     row({ C: 'Critical Shifts to be filled', D: '2nd SMO Shifts', E: 'NP (ED)\nAnn Nurse', F: 'SMO \nAnn Example', G: 'Locum SMO\nBob Locumson (FACEM)', H: 'ED Back up', I: 'Obs Back-up', J: 'Critical Shifts', K: 'Registrar\nCath Junior', L: 'PHO \nDan Other\n(Casual)', M: 'ED Intern\nEve Intern', O: 'ED SMO AM', P: 'PHO Night' }),
-    row({ A: 'MON', B: 21, C: 'ED 0745-1715', D: 'ED 1230-2200', E: '0700-1730', F: 'CST 1.6 hrs', G: 'OT ED\n 1700-2200', H: 'Ann E', I: 'bypass ', K: 'L 1030-2030', L: 'N 2100-0830', M: 'ED 0745-1615', O: 2, P: 1 }),
+    row({ A: 'MON', B: 21, C: 'ED 0745-1715', D: 'ED 1230-2200', E: '0700-1730', F: 'CST 1.6 hrs', G: 'OT ED\n 1700-2200', H: 'Ann E', I: 'bypass ', K: 'L 1230-2130', L: 'N 2100-0830', M: 'ED 0745-1615', O: 2, P: 1 }),
     row({ A: 'TUE', B: 22, F: 'Rec Leave 0745-1815', G: 'Not Available', H: 'Bob', I: 'Ann E until 1800 then\nBob', J: 'ED 0745-1645', K: 'Sick Leave', O: 1, P: 1 }),
     row({ A: 'WED', B: 23, F: 'LG 0745-1615', O: 1, P: 1 }),
     row({ A: 'FTE', E: 'Green', F: 0.75, K: 1, M: 1 }),

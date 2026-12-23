@@ -54,8 +54,9 @@ import * as XLSX from 'xlsx';
 //   - Main shifts go on Mareeba's standard shifts for the grade (confirmed
 //     2026-11-24): SMO day 07:45-17:15, SMO ED late 12:30-22:00, PHO day
 //     07:45-16:45, PHO late 12:30-21:30, PHO night 21:00-08:30. Admin, CST,
-//     part days (under 8 hours) and the nurse practitioner keep their
-//     exact hours.
+//     part days (under 8 hours), the nurse practitioner and starts more
+//     than an hour from the standard shift's ("ED 10:30-20:00", "L
+//     1030-2030", decided 2026-12-23) keep their exact hours.
 //
 // Output matches the other parsers' { rawLabel, days: [{ date, rawShift,
 // resolvedShift, onCallDuties }] }, so it flows through importRosterWeek.
@@ -128,17 +129,21 @@ const clock = (mins) => `${String(Math.floor(mins / 60) % 24).padStart(2, '0')}:
 const lengthOf = ({ start, end }) => { let d = minutes(end) - minutes(start); if (d <= 0) d += 24 * 60; return d / 60; };
 
 // The standard shift for a main shift, or the exact hours (non-clinical,
-// part days, the nurse practitioner).
+// part days, the nurse practitioner). A start more than an hour from the
+// standard shift's ("ED 10:30-20:00", "L 1030-2030") keeps its written
+// hours (Ben, 2026-12-23).
+const SNAP_WINDOW = 60;
 export function standardMareebaHours(section, place, hours, exact) {
   if (exact || place === NON_CLINICAL || lengthOf(hours) < 8) return hours;
   const s = minutes(hours.start);
+  const near = (shift) => (Math.abs(minutes(shift.start) - s) <= SNAP_WINDOW ? shift : hours);
   if (section === 'rmo') {
-    if (s >= 19 * 60) return MAREEBA_SHIFTS.phoNight;
-    if (s >= 10 * 60) return MAREEBA_SHIFTS.phoLate;
-    return MAREEBA_SHIFTS.phoDay;
+    if (s >= 19 * 60) return near(MAREEBA_SHIFTS.phoNight);
+    if (s >= 10 * 60) return near(MAREEBA_SHIFTS.phoLate);
+    return near(MAREEBA_SHIFTS.phoDay);
   }
-  if (s >= 10 * 60 && place === 'Emergency') return MAREEBA_SHIFTS.smoLate;
-  return s < 10 * 60 ? MAREEBA_SHIFTS.smoDay : hours;
+  if (s >= 10 * 60 && place === 'Emergency') return near(MAREEBA_SHIFTS.smoLate);
+  return s < 10 * 60 ? near(MAREEBA_SHIFTS.smoDay) : hours;
 }
 
 // One cell -> what importRosterWeek reads. defaultPlace: where bare hours
