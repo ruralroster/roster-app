@@ -210,12 +210,15 @@ export function medavacLines(v) {
   const rostered = v.kind === 'overtime' && (v.rosteredStart || v.rosteredEnd)
     ? `${hhmm(v.rosteredStart)}–${hhmm(v.rosteredEnd)}` : '—';
   const what = v.label ? `${kindLabel(v.kind)} ${v.label}` : kindLabel(v.kind);
+  // Overtime's actual times run from the normal shift start to the overtime
+  // end (Ben, 2026-12-23); without the shift's times, the overtime start.
+  const actualStart = v.kind === 'overtime' && v.rosteredStart ? hhmm(v.rosteredStart) : formatClock(v.startedAt);
   const comments = [what, patientList(v)].filter(Boolean).join(': ');
   return [
     'For the MEDAVAC form:',
     `  Date: ${formDate(v.startedAt)}`,
     `  Rostered: ${rostered}`,
-    `  Actual: ${formatClock(v.startedAt)}–${formatClock(v.endedAt)}`,
+    `  Actual: ${actualStart}–${formatClock(v.endedAt)}`,
     `  Tick: ${MEDAVAC_ENTITLEMENT[v.kind] || MEDAVAC_ENTITLEMENT.callback}`,
     `  Comments: ${comments}`,
   ];

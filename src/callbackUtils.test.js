@@ -168,7 +168,7 @@ describe('variations to the ESO', () => {
     expect(parseEsoSummaryLines(line)[0].patients).toEqual(['1234567', '7654321 (CITIZEN Jane)', 'BLOGGS JR Joe']);
     const { body } = buildEsoEmail('Ann Example', [multi]);
     expect(body).toContain('Patients: 1234567, 7654321 (CITIZEN Jane), BLOGGS JR Joe');
-    expect(body).toContain('  Rostered: 08:00–17:00\n  Actual: 17:00–19:30\n  Tick: Overtime\n  Comments: Overtime Morning: 1234567, 7654321 (CITIZEN Jane), BLOGGS JR Joe');
+    expect(body).toContain('  Rostered: 08:00–17:00\n  Actual: 08:00–19:30\n  Tick: Overtime\n  Comments: Overtime Morning: 1234567, 7654321 (CITIZEN Jane), BLOGGS JR Joe');
   });
   it('still reads files saved with the older MRN|surname|first name ending', () => {
     expect(parseEsoSummaryLines('RSTAR|V-1|Callback|2026-11-24|22:40|23:55|75|A|ED|1234567|CITIZEN|Jane')[0].patients).toEqual(['1234567 (CITIZEN Jane)']);
@@ -185,7 +185,7 @@ describe('variations to the ESO', () => {
       startedAt: '2026-11-24T17:00:00', endedAt: '2026-11-24T18:00:00', rosteredStart: '08:00', rosteredEnd: '17:00',
       patients: [{ mrn: '111', surname: '', firstName: '' }, { mrn: '', surname: 'Smith', firstName: 'Jane' }] });
     expect(text).toContain('Patients: 111, SMITH Jane');
-    expect(text).toContain('  Rostered: 08:00–17:00\n  Actual: 17:00–18:00\n  Tick: Overtime\n  Comments: Overtime Morning: 111, SMITH Jane');
+    expect(text).toContain('  Rostered: 08:00–17:00\n  Actual: 08:00–18:00\n  Tick: Overtime\n  Comments: Overtime Morning: 111, SMITH Jane');
     expect(text).toContain('RSTAR|V-1|Overtime|2026-11-24|17:00|18:00|60|A|Morning|111, SMITH Jane');
   });
   it('names the file so they sort together', () => {
