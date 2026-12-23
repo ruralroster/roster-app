@@ -200,3 +200,58 @@ describe('called in when not on call', () => {
     expect(esoSummaryLine({ ref: 'V-1', kind: 'callin', startedAt: '2026-11-27T02:00:00', endedAt: '2026-11-27T03:00:00', staffName: 'A' })).toMatch(/^RSTAR\|V-1\|Called in\|/);
   });
 });
+
+describe('callbacks entered afterwards', () => {
+  const { findLateEntryOnCalls, validateLateCallback } = require('./callbackUtils');
+  const assignments = [{ date: '2026-10-13', duty_type: 'anaes' }]; // 21:00 13th to 08:00 14th
+
+  it('offers an on-call only for the 24 h after it ends', () => {
+    expect(findLateEntryOnCalls(assignments, dutyTypes, at('2026-10-13T22:00:00'))).toEqual([]);
+    expect(findLateEntryOnCalls(assignments, dutyTypes, at('2026-10-14T07:59:00'))).toEqual([]);
+    expect(findLateEntryOnCalls(assignments, dutyTypes, at('2026-10-14T08:00:00'))).toHaveLength(1);
+    const [slot] = findLateEntryOnCalls(assignments, dutyTypes, at('2026-10-15T07:59:00'));
+    expect(slot).toMatchObject({ date: '2026-10-13', duty_type: 'anaes', label: 'Anaesthetics On-Call' });
+    expect(slot.lateUntil).toEqual(at('2026-10-15T08:00:00'));
+    expect(findLateEntryOnCalls(assignments, dutyTypes, at('2026-10-15T08:00:00'))).toEqual([]);
+  });
+
+  it('skips duty types that are not on call or have no times, and lists the latest first', () => {
+    expect(findLateEntryOnCalls([{ date: '2026-10-14', duty_type: 'am_coord' }, { date: '2026-10-14', duty_type: 'no_times' }], dutyTypes, at('2026-10-14T13:00:00'))).toEqual([]);
+    const types = [...dutyTypes, { key: 'ed', label: 'ED On-Call', counts_as_on_call: true, start_time: '08:00', end_time: '17:00' }];
+    const two = findLateEntryOnCalls([...assignments, { date: '2026-10-14', duty_type: 'ed' }], types, at('2026-10-14T18:00:00'));
+    expect(two.map(s => s.duty_type)).toEqual(['ed', 'anaes']);
+  });
+
+  const [slot] = findLateEntryOnCalls(assignments, dutyTypes, at('2026-10-14T12:00:00'));
+  const now = at('2026-10-14T12:00:00');
+
+  it('accepts a call that started on call, even if it ran past the end', () => {
+    expect(validateLateCallback('2026-10-14T02:00', '2026-10-14T03:10', slot, [], now)).toBeNull();
+    expect(validateLateCallback('2026-10-14T07:30', '2026-10-14T09:00', slot, [], now)).toBeNull();
+  });
+
+  it('rejects a call that started outside the on-call', () => {
+    expect(validateLateCallback('2026-10-13T20:00', '2026-10-13T21:30', slot, [], now)).toMatch(/started while you were on call/);
+    expect(validateLateCallback('2026-10-14T08:00', '2026-10-14T09:00', slot, [], now)).toMatch(/started while you were on call/);
+  });
+
+  it('rejects one entered after the 24 h are up, or with bad times', () => {
+    expect(validateLateCallback('2026-10-14T02:00', '2026-10-14T03:00', slot, [], at('2026-10-15T08:00:00'))).toMatch(/only be added until/);
+    expect(validateLateCallback('2026-10-14T03:00', '2026-10-14T02:00', slot, [], now)).toMatch(/end after it started/);
+    expect(validateLateCallback('2026-10-14T11:00', '2026-10-14T13:00', slot, [], now)).toMatch(/future/);
+  });
+
+  it('reads date, start and stop, rolling a stop past midnight into the next day', () => {
+    const { lateEntryTimes } = require('./callbackUtils');
+    expect(lateEntryTimes('2026-10-13', '23:30', '01:15')).toEqual({ startedAt: at('2026-10-13T23:30:00'), endedAt: at('2026-10-14T01:15:00') });
+    expect(lateEntryTimes('2026-10-14', '02:00', '03:10')).toEqual({ startedAt: at('2026-10-14T02:00:00'), endedAt: at('2026-10-14T03:10:00') });
+    expect(lateEntryTimes('2026-10-14', '', '03:10')).toBeNull();
+  });
+
+  it('rejects one that overlaps a variation already recorded, or one still running', () => {
+    const others = [{ started_at: '2026-10-14T02:30:00', ended_at: '2026-10-14T03:30:00' }];
+    expect(validateLateCallback('2026-10-14T02:00', '2026-10-14T03:00', slot, others, now)).toMatch(/overlaps/);
+    expect(validateLateCallback('2026-10-14T03:30', '2026-10-14T04:00', slot, others, now)).toBeNull();
+    expect(validateLateCallback('2026-10-14T07:30', '2026-10-14T09:00', slot, [{ started_at: '2026-10-14T08:30:00', ended_at: null }], now)).toMatch(/still running/);
+  });
+});

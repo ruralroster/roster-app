@@ -16,6 +16,7 @@ const CSV_COLUMNS = [
   { header: 'Finished', value: c => formatClock(c.ended_at) },
   { header: 'Duration (min)', value: c => Math.round(durationMs(c) / 60000) },
   { header: 'Times Edited', value: c => (c.edited_at ? 'Yes' : '') },
+  { header: 'Entered Afterwards', value: c => (c.entered_afterwards ? 'Yes' : '') },
 ];
 
 // Officer view of every pay variation staff have recorded — callbacks while
@@ -112,6 +113,7 @@ export default function CallbacksReport({ departmentId, refreshKey }) {
                   <td className="px-3 py-2 border border-gray-300">{c.label}</td>
                   <td className="px-3 py-2 border border-gray-300">
                     {formatClock(c.started_at)}–{formatClock(c.ended_at)}
+                    {c.entered_afterwards && <span className="ml-2 px-1.5 py-0.5 bg-amber-100 text-amber-800 text-xs rounded" title="Typed in by the staff member after the on-call (within 24 hours), not timed live">entered afterwards</span>}
                     {c.edited_at && <span className="ml-2 px-1.5 py-0.5 bg-amber-100 text-amber-800 text-xs rounded" title="Times corrected by the staff member after recording">edited</span>}
                   </td>
                   <td className="px-3 py-2 border border-gray-300 text-right">{formatDuration(durationMs(c))}</td>
