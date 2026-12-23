@@ -6,30 +6,51 @@ import * as XLSX from 'xlsx';
 //
 // A sixth layout (see rosterExcelImport.js's header for why each layout
 // gets its own module): Mareeba Hospital's four-weekly roster, confirmed
-// 2026-11-24 against "ROSTER - 23rd November 2026 to 19th December 2026".
+// 2026-11-24 against "ROSTER - 23rd November 2026 to 19th December 2026"
+// and 2026-12-23 against "ROSTER - 21st December 26 to 17th January 27",
+// which moved the columns around.
 //
-//   - Days down, people across. Column N is the weekday, O the day of the
-//     month; the header above N says the months ("Nov 26 - Dec 26"), so
-//     the dates run on from the first row (a row that isn't a day, e.g.
-//     "Term 5.2 Commences", is skipped). Columns A-L are daily counts and
-//     are left out.
-//   - From column P, each column is a person ("SMO Toby Hopton", "Dr Jane
-//     Citizen (Locum)", "Mel Green - NP") or one of:
+//   - Days down, people across. One column is the weekday, the next the
+//     day of the month: N and O in November's file, A and B in December's.
+//     The importer finds the pair wherever it is; the row above the first
+//     day is the header row. The dates run on from the first day row (a
+//     row that isn't a day, e.g. "Term 5.2 Commences", is skipped).
+//   - The months come from the header above the weekdays ("Nov 26 - Dec
+//     26") when it has them, otherwise from the tab's name ("Dec-Jan 27"),
+//     checked against the first row's weekday (Monday the 21st is December
+//     2026, not 2027). With neither, the nearest month to today whose date
+//     falls on that weekday.
+//   - From the column after the day numbers, each column is a person
+//     ("SMO Toby Hopton", "Dr Jane Citizen (Locum)", "Mel Green - NP",
+//     "Registrar\nJane Citizen", "NP (ED)\nMel Green") or one of:
 //       a gap to fill ("Second SMO on Ward", "Shifts to be filled",
-//         "Critical Shifts to fill", "Second PHO", "jdoc To be confirmed"):
-//         empty places, senior in the SMO half, junior after it;
+//         "Critical Shifts to fill", "Critical Shifts", "2nd SMO Shifts",
+//         "Second PHO", "jdoc To be confirmed"): empty places, senior in
+//         the SMO half, junior after it;
 //       a back-up on-call slot ("ED Back up", "Obs Back-up", "Anaest
-//         Backup"), each day's cell a first name ("Pip", "Rachel B");
+//         Backup"), each day's cell a first name ("Pip", "Rachel B",
+//         "0745 Cass", "Cass (1715-0745)", "Cass until 1800 then Salome");
+//         "bypass" and other notes aren't names;
 //       "Visiting Surgeon": sessions (Endo, PAC, Dental, Surg Clinic) as
 //         cards with nobody booked.
-//     The junior half starts at the first "Second PHO" column.
+//     The junior half starts at the first "Second PHO" column, or the
+//     first Registrar / PHO / RMO / Intern column and any gap columns just
+//     before it ("Critical Shifts" after the back-ups in December's file).
+//   - Daily counts are left out: columns A-L in November's file (left of
+//     the days), and in December's the block on the right ("ED SMO AM",
+//     "PHO Night"...): the roster ends at the first column whose day cells
+//     are all plain numbers.
 //   - The row under the days gives each person's FTE ("0.75", "Casual").
 //   - A cell is "<where> <hh:mm-hh:mm>" ("Emergency 12:30-2200", "ED:07:45 -
-//     16:15", "L: 1230-2130", "N:2100-0830", "Ward/Ward 0745-1715"), leave
-//     ("Rec Leave", "LSL", "PDL", "Mat Leave", "Carer's Leave"), or "Not
-//     Available"/"NA". Anything else (Travel, notes) comes back unmapped
-//     for Map… on the Import tab. Cell colours (overtime, shift change) are
-//     left out.
+//     16:15", "L: 1230-2130", "N:2100-0830", "Ward/Ward 0745-1715", "OT ED
+//     1700-2200"), leave ("Rec Leave", "LSL", "PDL", "Mat Leave", "Carer's
+//     Leave"), "Not Available"/"NA", "OFF" (nothing), or bare hours in a
+//     column whose header names the place ("NP (ED)"). "CST 4 hrs" with no
+//     times starts at 07:45 like the sheet's timed CST cells ("CST 4 hrs
+//     0745-1145", "CST 6hrs 0745-1415": half an hour longer from 5 hours).
+//     Anything else (Travel, Sick Leave, Stand Down, notes) comes back
+//     unmapped for Map… on the Import tab. Cell colours (overtime, shift
+//     change) are left out.
 //   - Main shifts go on Mareeba's standard shifts for the grade (confirmed
 //     2026-11-24): SMO day 07:45-17:15, SMO ED late 12:30-22:00, PHO day
 //     07:45-16:45, PHO late 12:30-21:30, PHO night 21:00-08:30. Admin, CST,
@@ -51,18 +72,18 @@ export const PHO_ACTIVITY = 'PHO Cover';
 export const VISITING_ACTIVITY = 'Visiting Surgeon';
 export const BACKUP_LABELS = { ed: 'ED Back-up', obs: 'Obs Back-up', anaes: 'Anaesthetic Back-up' };
 
-const FIRST_PERSON_COL = 15; // P
-const WEEKDAY_COL = 13; // N
-const DAY_COL = 14; // O
 const WEEKDAYS = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-const TIME_RE = /(\d{1,2})[:.]?(\d{2})\s*-\s*(\d{1,2})[:.]?(\d{2})/;
+const FULL_MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+const TIME_RE =/(\d{1,2})[:.]?(\d{2})\s*-\s*(\d{1,2})[:.]?(\d{2})/;
 const NON_CLINICAL = 'Non-clinical';
+const CST_START = '07:45';
 
 const text = (v) => (v ?? '').toString().replace(/\s+/g, ' ').trim();
 const key = (v) => text(v).toLowerCase();
 
-// Where a cell's first word or two says the day is spent.
+// Where a cell's first word or two says the day is spent. A leading "OT"
+// (overtime) is dropped first: "OT ED 1700-2200" is a shift in ED.
 const PLACES = [
   [/^(emergency|ed|l|n)$/, 'Emergency'],
   [/^east$/, 'East Ward'],
@@ -74,7 +95,8 @@ const PLACES = [
   [/^mat/, 'Maternity'],
   [/^(theatre|surg theatre|surgical ot|anaesthetics)/, 'Theatre'],
   [/^surg clinic/, 'Surgical Clinic'],
-  [/^pac/, 'PAC Clinic'],
+  [/^(g(en)?\.? ?surg|surg)\b/, 'Theatre'],
+  [/^(doc )?pac/, 'PAC Clinic'],
   [/^dental/, 'Dental'],
   [/^endo/, 'Theatre'],
   [/^dimbulah/, 'Dimbulah'],
@@ -82,7 +104,7 @@ const PLACES = [
   [/^(admin|non clinical|cst|concilliation|education)/, NON_CLINICAL],
 ];
 export function placeFor(label) {
-  const k = key(label).replace(/[:\s]+$/, '');
+  const k = key(label).replace(/[:\s]+$/, '').replace(/^ot\s+/, '');
   const hit = PLACES.find(([re]) => re.test(k));
   return hit ? hit[1] : null;
 }
@@ -97,9 +119,12 @@ const LEAVE = [
 ];
 const leaveFor = (v) => LEAVE.find(([re]) => re.test(key(v)))?.[1] || null;
 const NOT_AVAILABLE_RE = /^(not available|na)$/i;
+const OFF_RE = /^off$/i;
+const CST_HOURS_RE = /^cst\s*(\d+(?:\.\d+)?)\s*hrs?$/i;
 
 const hhmm = (h, m) => `${h.padStart(2, '0')}:${m}`;
 const minutes = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const clock = (mins) => `${String(Math.floor(mins / 60) % 24).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
 const lengthOf = ({ start, end }) => { let d = minutes(end) - minutes(start); if (d <= 0) d += 24 * 60; return d / 60; };
 
 // The standard shift for a main shift, or the exact hours (non-clinical,
@@ -116,13 +141,21 @@ export function standardMareebaHours(section, place, hours, exact) {
   return s < 10 * 60 ? MAREEBA_SHIFTS.smoDay : hours;
 }
 
-// One cell -> what importRosterWeek reads.
-export function resolveMareebaCell(value, section, exact = false) {
+// One cell -> what importRosterWeek reads. defaultPlace: where bare hours
+// ("0700-1730") are worked, from the column's header ("NP (ED)").
+export function resolveMareebaCell(value, section, exact = false, defaultPlace = null) {
   const v = text(value);
   if (!v) return null;
   const leave = leaveFor(v);
   if (leave) return { leaveCode: leave };
   if (NOT_AVAILABLE_RE.test(v)) return { availability: false };
+  if (OFF_RE.test(v)) return null;
+  const cst = v.match(CST_HOURS_RE);
+  if (cst) {
+    const h = Number(cst[1]);
+    const span = Math.round((h + (h >= 5 ? 0.5 : 0)) * 60);
+    return { segments: [{ location: NON_CLINICAL, activity: 'Admin Time', start: CST_START, end: clock(minutes(CST_START) + span) }] };
+  }
   const m = v.match(TIME_RE);
   if (!m) {
     // A place with no hours ("LG/LG"): that grade's standard day there.
@@ -133,27 +166,40 @@ export function resolveMareebaCell(value, section, exact = false) {
     }
     return { unmapped: v };
   }
-  const place = placeFor(v.slice(0, m.index));
-  if (!place) return { unmapped: v.slice(0, m.index).replace(/[:\s]+$/, '') || v };
+  const before = v.slice(0, m.index).replace(/[:\s]+$/, '');
+  const place = before ? placeFor(before) : defaultPlace;
+  if (!place) return { unmapped: before || v };
   const hours = standardMareebaHours(section, place, { start: hhmm(m[1], m[2]), end: hhmm(m[3], m[4]) }, exact);
   const activity = place === NON_CLINICAL ? 'Admin Time' : section === 'rmo' ? PHO_ACTIVITY : SMO_ACTIVITY;
   return { segments: [{ location: place, activity, start: hours.start, end: hours.end }] };
 }
 
-// "SMO Toby Hopton" -> { name, locum, casual, np }.
+// The role words a header can start with, ahead of the name.
+const ROLE_PREFIX_RE = /^(?:(?:dr|smo|facem|dms|np|registrar|reg|pho|rmo|opera rmo|ed intern|ward intern|intern|jmo)\.?\s+)+/i;
+const JUNIOR_ROLE_RE = /^(?:locum\s+)?(?:registrar|reg|pho|rmo|opera rmo|ed intern|ward intern|intern|jmo)\b/i;
+
+// "SMO Toby Hopton" / "Locum SMO\nJane Citizen (FACEM)" -> { name, locum,
+// casual, np, role }. role: 'Registrar', 'PHO', 'RMO', 'Intern' or null.
 export function cleanMareebaName(raw) {
   const t = text(raw);
   const locum = /locum/i.test(t);
   const casual = /casual/i.test(t);
-  const np = /-\s*np\b/i.test(t);
+  const np = /-\s*np\b/i.test(t) || /^np\b/i.test(t);
+  const lead = t.replace(/^locum\s+/i, '');
+  const role = /^reg(istrar)?\b/i.test(lead) ? 'Registrar'
+    : /^pho\b/i.test(lead) ? 'PHO'
+    : /^(opera )?rmo\b/i.test(lead) ? 'RMO'
+    : /^(ed |ward )?intern\b/i.test(lead) ? 'Intern'
+    : null;
   const name = t
-    .replace(/\((locum|casual)\)/ig, ' ')
+    .replace(/\([^)]*\)/g, ' ')
     .replace(/\b(locum|tbc)\b/ig, ' ')
     .replace(/-\s*(np|jdoc)\b/ig, ' ')
-    .replace(/^(?:(?:dr|smo|facem|dms)\.?\s+)+/i, '')
     .replace(/\s+/g, ' ')
+    .trim()
+    .replace(ROLE_PREFIX_RE, '')
     .trim();
-  return { name, locum, casual, np };
+  return { name, locum, casual, np, role };
 }
 
 const columnKind = (header) => {
@@ -163,23 +209,72 @@ const columnKind = (header) => {
   if (/obs back.?up/.test(k)) return { kind: 'backup', label: BACKUP_LABELS.obs };
   if (/anaest?h?e?t?i?c? ?back.?up/.test(k)) return { kind: 'backup', label: BACKUP_LABELS.anaes };
   if (/visiting surgeon/.test(k)) return { kind: 'visiting' };
-  if (/fill|second (smo|pho)|to be confirmed|supervisor/.test(k)) return { kind: 'gap' };
+  if (/fill|\b(second|2nd) (smo|pho)\b|to be confirmed|supervisor|\bshifts?\b/.test(k)) return { kind: 'gap' };
   return { kind: 'person' };
 };
+
+const isWeekday = (v) => /^(mon|tue|wed|thu|fri|sat|sun)[a-z]*$/.test(key(v));
+const weekdayIndex = (v) => WEEKDAYS.indexOf(key(v).slice(0, 3).toUpperCase());
+const isDayNumber = (v) => /^\d{1,2}$/.test(text(v)) && Number(text(v)) >= 1 && Number(text(v)) <= 31;
+
+// The weekday column: the one with the most weekday cells that have a day
+// number beside them.
+function findDayColumns(rows) {
+  const counts = new Map();
+  rows.slice(0, 120).forEach(row => {
+    (row || []).forEach((v, c) => { if (isWeekday(v) && isDayNumber(row[c + 1])) counts.set(c, (counts.get(c) || 0) + 1); });
+  });
+  let best = -1;
+  let bestCount = 0;
+  counts.forEach((n, c) => { if (n > bestCount) { best = c; bestCount = n; } });
+  return bestCount >= 3 ? { weekdayCol: best, dayCol: best + 1 } : null;
+}
+
+// Month and year of the first day row. Header months ("Nov 26 - Dec 26")
+// are taken as written; otherwise the tab name's first month ("Dec-Jan
+// 27"), in whichever nearby year puts the first day on its weekday;
+// otherwise the nearest such month to today.
+function firstMonth(headerText, sheetName, firstWeekday, firstDay, today = new Date()) {
+  const months = key(headerText).match(/([a-z]{3})\w*\s+(\d{2})/);
+  if (months && MONTHS.includes(months[1])) return { month: MONTHS.indexOf(months[1]), year: 2000 + Number(months[2]) };
+  const fits = (y, mo) => {
+    const d = new Date(y, mo, firstDay);
+    return d.getMonth() === mo && (d.getDay() + 6) % 7 === firstWeekday;
+  };
+  const named = (key(sheetName).match(/[a-z]+/g) || []).map(w => FULL_MONTHS.findIndex(f => w.length >= 3 && f.startsWith(w))).filter(i => i >= 0);
+  const yearMatch = key(sheetName).match(/\b(20\d{2}|\d{2})\b/);
+  const yearHint = yearMatch ? (yearMatch[1].length === 2 ? 2000 + Number(yearMatch[1]) : Number(yearMatch[1])) : today.getFullYear();
+  const nearest = (candidates, ref) => candidates.sort((a, b) => Math.abs(new Date(a.year, a.month, firstDay) - ref) - Math.abs(new Date(b.year, b.month, firstDay) - ref))[0];
+  if (named.length) {
+    const month = named[0];
+    const candidates = [];
+    for (let y = yearHint - 2; y <= yearHint + 2; y++) if (fits(y, month)) candidates.push({ month, year: y });
+    if (candidates.length) return nearest(candidates, new Date(yearHint, month, firstDay));
+  }
+  const candidates = [];
+  for (let i = -12; i <= 12; i++) {
+    const d = new Date(today.getFullYear(), today.getMonth() + i, 1);
+    if (fits(d.getFullYear(), d.getMonth())) candidates.push({ month: d.getMonth(), year: d.getFullYear() });
+  }
+  if (candidates.length) return nearest(candidates, today);
+  throw new Error(`Can't tell which month the roster starts in ("${text(headerText) || sheetName}")`);
+}
 
 // The sheet's layout: header row, day rows with their dates, FTE row and
 // each column's kind.
 function readLayout(workbook, sheetName) {
   const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, raw: false, defval: '' });
-  const dayRow = (r) => WEEKDAYS.includes(key(rows[r]?.[WEEKDAY_COL]).toUpperCase()) && /^\d{1,2}$/.test(text(rows[r]?.[DAY_COL]));
+  const cols = findDayColumns(rows);
+  if (!cols) throw new Error('No days found: expecting a column of weekdays (MON, TUE...) with the day numbers beside it');
+  const { weekdayCol, dayCol } = cols;
+  const firstPersonCol = dayCol + 1;
+  const dayRow = (r) => isWeekday(rows[r]?.[weekdayCol]) && isDayNumber(rows[r]?.[dayCol]);
   const first = rows.findIndex((_, r) => dayRow(r));
-  if (first < 1) throw new Error('No days found: expecting weekdays in column N and day numbers in column O');
+  if (first < 1) throw new Error('No header row above the first day');
   const headerRow = first - 1;
   const header = rows[headerRow] || [];
-  const months = key(header[WEEKDAY_COL]).match(/([a-z]{3})\w*\s+(\d{2})/);
-  if (!months || !MONTHS.includes(months[1])) throw new Error(`Can't read the months above column N ("${text(header[WEEKDAY_COL])}")`);
-  let month = MONTHS.indexOf(months[1]);
-  let year = 2000 + Number(months[2]);
+  const start = firstMonth(header[weekdayCol], sheetName, weekdayIndex(rows[first][weekdayCol]), Number(text(rows[first][dayCol])));
+  let { month, year } = start;
   const days = [];
   let last = null;
   for (let r = first; r < rows.length; r++) {
@@ -187,19 +282,39 @@ function readLayout(workbook, sheetName) {
       if (days.length && rows.slice(r, r + 3).every((_, i) => !dayRow(r + i))) break;
       continue;
     }
-    const d = Number(text(rows[r][DAY_COL]));
+    const d = Number(text(rows[r][dayCol]));
     if (last !== null && d < last) { month += 1; if (month > 11) { month = 0; year += 1; } }
     last = d;
     days.push({ row: r, date: `${String(d).padStart(2, '0')}/${String(month + 1).padStart(2, '0')}/${year}` });
   }
   const lastDayRow = days[days.length - 1].row;
-  const fteRow = rows.slice(lastDayRow + 1, lastDayRow + 4).find(r => r.slice(FIRST_PERSON_COL).some(v => /^(\d*\.?\d+|casual)$/i.test(text(v)))) || [];
-  let juniorFrom = header.findIndex((h, c) => c >= FIRST_PERSON_COL && /second pho/i.test(text(h)));
-  if (juniorFrom < 0) juniorFrom = Infinity;
+  const fteRow = rows.slice(lastDayRow + 1, lastDayRow + 4).find(r => r.slice(firstPersonCol).some(v => /^(\d*\.?\d+|casual)$/i.test(text(v)))) || [];
+
+  // The roster ends at the first column of plain numbers (daily counts).
+  let endCol = header.length;
+  for (let c = firstPersonCol; c < header.length; c++) {
+    const cells = days.map(d => text(rows[d.row][c])).filter(Boolean);
+    if (cells.length && cells.every(v => /^\d+(\.\d+)?$/.test(v))) { endCol = c; break; }
+  }
+
+  // The junior half: the first "Second PHO", or the first junior role with
+  // the gap columns just before it.
+  let juniorFrom = Infinity;
+  for (let c = firstPersonCol; c < endCol; c++) {
+    if (/second pho/i.test(text(header[c]))) { juniorFrom = c; break; }
+    if (columnKind(header[c])?.kind === 'person' && JUNIOR_ROLE_RE.test(text(header[c]))) {
+      juniorFrom = c;
+      while (juniorFrom - 1 >= firstPersonCol && columnKind(header[juniorFrom - 1])?.kind === 'gap') juniorFrom -= 1;
+      break;
+    }
+  }
+
   const columns = [];
-  for (let c = FIRST_PERSON_COL; c < header.length; c++) {
+  for (let c = firstPersonCol; c < endCol; c++) {
     const kind = columnKind(header[c]);
-    if (kind) columns.push({ col: c, header: text(header[c]), section: c >= juniorFrom ? 'rmo' : 'consultant', fte: text(fteRow[c]), ...kind });
+    if (!kind) continue;
+    const paren = text(header[c]).match(/\(([^)]*)\)/);
+    columns.push({ col: c, header: text(header[c]), section: c >= juniorFrom ? 'rmo' : 'consultant', fte: text(fteRow[c]), defaultPlace: paren ? placeFor(paren[1]) : null, ...kind });
   }
   return { rows, days, columns };
 }
@@ -226,14 +341,32 @@ const NICKNAMES = {
   aidy: ['adrian'], ade: ['adrian'], liz: ['elizabeth'], beth: ['elizabeth'], kate: ['katherine', 'catherine'],
   tom: ['thomas'], tim: ['timothy'], sam: ['samuel', 'samantha'], dan: ['daniel'], ben: ['benjamin'],
   mike: ['michael'], chris: ['christopher', 'christine'], jen: ['jennifer'], matt: ['matthew'], rob: ['robert'],
+  rach: ['rachel'],
 };
+
+// A back-up cell's words, with what isn't a name taken off: "(1715-0745)",
+// a leading "0745", "from 1700", "oncall until 1800".
+const backupNameText = (part) => text(part)
+  .replace(/\([^)]*\)/g, ' ')
+  .replace(/^\d{3,4}\s+/, '')
+  .replace(/\b(from|until|on ?call)\b.*$/i, '')
+  .replace(/\s+/g, ' ')
+  .trim();
+
+// The names in a back-up cell: one, or two for "Cass until 1800 then
+// Salome". None for a note ("bypass", "Bypass 1700", a date range).
+export function backupCellNames(cell) {
+  return text(cell).split(/\bthen\b/i)
+    .map(backupNameText)
+    .filter(n => n && /^[a-z][a-z'-]*( [a-z]\.?)?$/i.test(n) && !/^bypass$/i.test(n));
+}
 
 // A back-up cell's name ("Pip", "Rachel B", "Salome from 1700", "(no am
 // cover) Andy") -> the full name of the one person it can mean among the
 // roster's own people, or null if it could mean more than one (Map… on
 // the Import tab then remembers who it is).
 export function resolveBackupName(cell, people) {
-  const cleaned = text(cell).replace(/\([^)]*\)/g, ' ').replace(/\bfrom\b.*$/i, '').replace(/\s+/g, ' ').trim();
+  const cleaned = backupNameText(cell);
   const [firstRaw, initialRaw] = cleaned.split(' ');
   if (!firstRaw) return null;
   const first = firstRaw.toLowerCase();
@@ -260,20 +393,18 @@ export function parseMareebaRange(workbook, sheetName, rangeIndex = 0) {
   const shown = days.slice(range.from, range.from + range.count);
   const personCols = columns.filter(c => c.kind === 'person');
   const people = new Map();
-  const names = [];
   const seniorNames = [];
 
   for (const c of personCols) {
     const { name, np } = cleanMareebaName(c.header);
     if (!name) continue;
-    names.push(name);
     if (c.section === 'consultant') seniorNames.push(name);
     people.set(name, {
       rawLabel: name,
       section: c.section,
       days: shown.map(d => {
         const raw = text(rows[d.row][c.col]);
-        return { date: d.date, rawShift: raw, resolvedShift: resolveMareebaCell(raw, c.section, np) };
+        return { date: d.date, rawShift: raw, resolvedShift: resolveMareebaCell(raw, c.section, np, c.defaultPlace) };
       }),
     });
   }
@@ -282,17 +413,15 @@ export function parseMareebaRange(workbook, sheetName, rangeIndex = 0) {
   // name that could be more than one person stays as its own entry, to map.
   for (const c of columns.filter(x => x.kind === 'backup')) {
     shown.forEach((d, i) => {
-      const raw = text(rows[d.row][c.col]);
-      // A note in the column ("Bypass 1700", a date range) isn't a name.
-      if (!raw || /\d/.test(raw)) return;
-      // Back-ups are senior: matched among the SMO half.
-      const full = resolveBackupName(raw, seniorNames);
-      const label = full || text(raw).replace(/\([^)]*\)/g, ' ').replace(/\bfrom\b.*$/i, '').replace(/\s+/g, ' ').trim();
-      if (!people.has(label)) {
-        people.set(label, { rawLabel: label, section: 'consultant', days: shown.map(x => ({ date: x.date, rawShift: '', resolvedShift: null })) });
+      for (const name of backupCellNames(rows[d.row][c.col])) {
+        // Back-ups are senior: matched among the SMO half.
+        const label = resolveBackupName(name, seniorNames) || name;
+        if (!people.has(label)) {
+          people.set(label, { rawLabel: label, section: 'consultant', days: shown.map(x => ({ date: x.date, rawShift: '', resolvedShift: null })) });
+        }
+        const day = people.get(label).days[i];
+        if (!(day.onCallDuties || []).includes(c.label)) day.onCallDuties = [...(day.onCallDuties || []), c.label];
       }
-      const day = people.get(label).days[i];
-      day.onCallDuties = [...(day.onCallDuties || []), c.label];
     });
   }
 
@@ -320,14 +449,17 @@ export function parseMareebaRange(workbook, sheetName, rangeIndex = 0) {
 }
 
 // Everyone named across the sheet, for Check for Missing Staff: [{ rawLabel,
-// name, section, rank, fte }]. Locums and casuals are FTE 0.
+// name, section, rank, fte }]. Locums and casuals are FTE 0. Rank is the
+// header's role (Registrar, PHO, RMO, Intern) or NP, else SMO / PHO by
+// half; the Import tab falls back to its own pick if the department has
+// no such rank.
 export function getMareebaStaffRoster(workbook, sheetName) {
   const { columns } = readLayout(workbook, sheetName || workbook.SheetNames[0]);
   return columns.filter(c => c.kind === 'person').map(c => {
-    const { name, locum, casual, np } = cleanMareebaName(c.header);
+    const { name, locum, casual, np, role } = cleanMareebaName(c.header);
     const n = parseFloat(c.fte);
     const fte = locum || casual || /casual/i.test(c.fte) ? 0 : Number.isFinite(n) ? n : 1;
-    const rank = np ? 'Nurse Practitioner' : c.section === 'rmo' ? 'PHO' : 'SMO';
+    const rank = np ? 'Nurse Practitioner' : role || (c.section === 'rmo' ? 'PHO' : 'SMO');
     return { rawLabel: name, name, section: c.section, rank, fte };
   }).filter(p => p.name).sort((a, b) => a.name.localeCompare(b.name));
 }

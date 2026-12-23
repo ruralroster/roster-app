@@ -311,7 +311,7 @@ export default function RosterExcelImportTab({ departmentId, department, staffLi
         loadEdSheet(wb, currentAdminSheet(wb));
       } else if (format === 'mareeba') {
         const tabs = getMareebaSheets(wb);
-        if (!tabs.length) throw new Error('no roster found (weekdays in column N, day numbers in column O)');
+        if (!tabs.length) throw new Error('no roster found (expecting a column of weekdays, MON, TUE..., with the day numbers beside it)');
         setSheetNames(tabs);
         loadEdSheet(wb, tabs[0]);
       } else if (format === 'gastro') {
