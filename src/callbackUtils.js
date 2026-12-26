@@ -57,6 +57,31 @@ export function findActiveOnCalls(dutyAssignments, dutyTypes, now = new Date()) 
   return result;
 }
 
+// A callback can be entered by hand (date, start and stop typed in, marked
+// "entered afterwards") for this long after an on-call window ends (Ben,
+// 2026-12-23): a temporary button for a call they didn't time live. While
+// still on call they have the live Callback button instead.
+export const LATE_ENTRY_AFTER_END_MS = 24 * 60 * 60 * 1000;
+
+// This person's on-call windows that a callback can be entered by hand for
+// at `now`: ended, but no more than LATE_ENTRY_AFTER_END_MS ago. Takes duty assignments from two days ago to today (an overnight slot
+// from two evenings ago is still open until this morning). Returns
+// [{ date, duty_type, label, start, end, lateUntil }], most recent first.
+export function findLateEntryOnCalls(dutyAssignments, dutyTypes, now = new Date()) {
+  const result = [];
+  for (const da of dutyAssignments) {
+    const dt = dutyTypes.find(t => t.key === da.duty_type);
+    if (!dt || !dt.counts_as_on_call || !dt.start_time || !dt.end_time) continue;
+    if (result.some(r => r.date === da.date && r.duty_type === da.duty_type)) continue;
+    const { start, end } = onCallWindow(da.date, dt.start_time, dt.end_time);
+    const lateUntil = new Date(end.getTime() + LATE_ENTRY_AFTER_END_MS);
+    if (now >= end && now < lateUntil) {
+      result.push({ date: da.date, duty_type: da.duty_type, label: dt.label, start, end, lateUntil });
+    }
+  }
+  return result.sort((a, b) => b.start - a.start);
+}
+
 // This person's rostered shifts (staff_assignments with joined `shifts`,
 // yesterday's and today's) whose overtime window — 30 min before the shift
 // ends to 4 h after — contains `now`. One entry per date+shift (a
@@ -294,5 +319,42 @@ export function validateCallTimes(startedAt, endedAt, now = new Date()) {
   if (end <= start) return 'The call must end after it started.';
   if (end > now) return "The end time can't be in the future.";
   if (end - start > MAX_CALL_MS) return 'A call can be at most 24 hours long — check the dates.';
+  return null;
+}
+
+// The pop-up's date + start + stop ('YYYY-MM-DD', 'HH:MM', 'HH:MM') as
+// local Dates. A stop at or before the start means the call ran past
+// midnight, into the next day. null if any is missing.
+export function lateEntryTimes(dateStr, startTime, stopTime) {
+  if (!dateStr || !startTime || !stopTime) return null;
+  const startedAt = atTime(dateStr, startTime);
+  const endedAt = atTime(dateStr, stopTime);
+  if (Number.isNaN(startedAt.getTime()) || Number.isNaN(endedAt.getTime())) return null;
+  if (endedAt <= startedAt) endedAt.setDate(endedAt.getDate() + 1);
+  return { startedAt, endedAt };
+}
+
+// Error message for a callback entered by hand against on-call window
+// `slot` ({ start, end, lateUntil }), or null if it's fine. The call must
+// have started while they were on call (it may run past the end), be
+// entered before lateUntil, and not overlap another of their variations
+// (`others`: [{ started_at, ended_at }], ended_at null = still running).
+export function validateLateCallback(startedAt, endedAt, slot, others = [], now = new Date()) {
+  const basic = validateCallTimes(startedAt, endedAt, now);
+  if (basic) return basic;
+  const start = new Date(startedAt);
+  const end = new Date(endedAt);
+  if (now >= new Date(slot.lateUntil)) return `Callbacks for this on-call can only be added until ${formatClock(slot.lateUntil)} ${formatCallDate(slot.lateUntil)}.`;
+  if (start < new Date(slot.start) || start >= new Date(slot.end)) {
+    return `The call must have started while you were on call (${formatClock(slot.start)} ${formatCallDate(slot.start)} to ${formatClock(slot.end)} ${formatCallDate(slot.end)}).`;
+  }
+  const clash = others.find(o => {
+    const oStart = new Date(o.started_at);
+    const oEnd = o.ended_at ? new Date(o.ended_at) : now;
+    return start < oEnd && oStart < end;
+  });
+  if (clash) {
+    return `That overlaps a variation you already have (${formatCallDate(clash.started_at)} ${formatClock(clash.started_at)}${clash.ended_at ? `–${formatClock(clash.ended_at)}` : ', still running'}). Fix that one's times instead.`;
+  }
   return null;
 }

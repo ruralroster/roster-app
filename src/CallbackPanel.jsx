@@ -9,6 +9,7 @@ import {
   getMyCallbacks,
   updateCallbackTimes,
   markMyVariationsSent,
+  addLateCallback,
 } from './supabaseClient';
 import {
   SHORT_CALL_MS,
@@ -25,6 +26,8 @@ import {
   mailtoHref,
   toDateTimeLocalValue,
   validateCallTimes,
+  validateLateCallback,
+  lateEntryTimes,
   variationLabel,
   variationFor,
   overtimeStartMode,
@@ -43,7 +46,12 @@ const VARIATION_CSV_COLUMNS = [
   { header: 'Started', value: c => formatClock(c.started_at) },
   { header: 'Finished', value: c => formatClock(c.ended_at) },
   { header: 'Duration (min)', value: c => Math.round((new Date(c.ended_at) - new Date(c.started_at)) / 60000) },
+  { header: 'Entered Afterwards', value: c => (c.entered_afterwards ? 'Yes' : '') },
 ];
+
+// "Mon 22 Dec 17:00" — for the late-entry window.
+const slotTime = (d) => `${new Date(d).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' })} ${formatClock(d)}`;
+const slotKey = (oc) => `${oc.date}|${oc.duty_type}`;
 
 // "Variations" card shown at the very top of the staff Variation tab: one
 // Callback button per on-call slot this person is inside right now, and an
@@ -58,8 +66,12 @@ const VARIATION_CSV_COLUMNS = [
 // completion screen offers Email to ESO.
 // calledIn: this person may start a "Called in (not on call)" timer any
 // time (their department allows it and the officer ticked them).
+// Callbacks not timed live can be typed in by hand (date, start, stop) for
+// 24 h after an on-call ends — a temporary button (Ben, 2026-12-23); they're
+// saved marked "entered afterwards" and then go through the same
+// patient/ESO step.
 export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, onRecorded, esoEmail, calledIn = false }) {
-  const [options, setOptions] = useState({ onCalls: [], shifts: [] });
+  const [options, setOptions] = useState({ onCalls: [], shifts: [], lateOnCalls: [] });
   const [openCall, setOpenCall] = useState(null);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -76,6 +88,9 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
   // Overtime tapped after the shift ended: { start, end } until they say
   // whether it began at the shift end or only now.
   const [overtimeSince, setOvertimeSince] = useState(null);
+  // Callback entered by hand: { key, date, start, stop, error } while the
+  // pop-up is open (date 'YYYY-MM-DD', start/stop 'HH:MM').
+  const [lateEntry, setLateEntry] = useState(null);
 
   const refresh = useCallback(async () => {
     if (!staffId || !departmentId) return;
@@ -134,6 +149,63 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
     setError(null);
     setNow(new Date());
     setOpenCall(data);
+  };
+
+  const lateSlots = options.lateOnCalls || [];
+  // The date starts at the day the on-call began; they change it for a
+  // call after midnight.
+  const openLateEntry = () => {
+    const first = lateSlots[0];
+    if (!first) return;
+    setLateEntry({ key: slotKey(first), date: first.date, start: '', stop: '', error: null });
+  };
+  const pickLateSlot = (oc) => setLateEntry(prev => ({ ...prev, key: slotKey(oc), date: oc.date, error: null }));
+  const setLateField = (field, value) => setLateEntry(prev => ({ ...prev, [field]: value, error: null }));
+
+  const handleSaveLate = async () => {
+    const slot = lateSlots.find(oc => slotKey(oc) === lateEntry.key);
+    if (!slot) {
+      setLateEntry(prev => ({ ...prev, error: 'That on-call can no longer have callbacks added.' }));
+      return;
+    }
+    const times = lateEntryTimes(lateEntry.date, lateEntry.start, lateEntry.stop);
+    if (!times) {
+      setLateEntry(prev => ({ ...prev, error: 'Enter the date, start time and stop time.' }));
+      return;
+    }
+    setBusy(true);
+    // Their other variations, so a hand-entered one can't double up on one
+    // already timed.
+    const { data: mine, error: mineErr } = await getMyCallbacks(staffId);
+    if (mineErr) {
+      setBusy(false);
+      setLateEntry(prev => ({ ...prev, error: `Couldn't check your other variations: ${mineErr.message}` }));
+      return;
+    }
+    // Read as this phone's local time.
+    const validation = validateLateCallback(times.startedAt, times.endedAt, slot, [...mine, ...(openCall ? [openCall] : [])]);
+    if (validation) {
+      setBusy(false);
+      setLateEntry(prev => ({ ...prev, error: validation }));
+      return;
+    }
+    const { data, error: err } = await addLateCallback(departmentId, staffId, {
+      dutyDate: slot.date,
+      dutyType: slot.duty_type,
+      startedAt: times.startedAt,
+      endedAt: times.endedAt,
+    });
+    setBusy(false);
+    if (err) {
+      setLateEntry(prev => ({ ...prev, error: `Couldn't save the callback: ${err.message}` }));
+      return;
+    }
+    setLateEntry(null);
+    setError(null);
+    setCompletedCall(data);
+    setPatients([EMPTY_PATIENT]);
+    setCompleteStep('patient');
+    onRecorded?.();
   };
 
   // Overtime tapped before the shift end that hasn't started yet — cancel
@@ -225,7 +297,10 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
 
   const finishPatientStep = () => {
     setPatients([EMPTY_PATIENT]);
-    setFatigueUntil(fatigueReturnTime(completedCall.ended_at));
+    // A callback entered afterwards may have finished long enough ago that
+    // the 10-hour break is already over: no notice then.
+    const returnAt = fatigueReturnTime(completedCall.ended_at);
+    if (returnAt > new Date()) setFatigueUntil(returnAt);
     setCompletedCall(null);
     setCompleteStep(null);
   };
@@ -282,7 +357,7 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
         ) : (
           <>
             <div className="flex items-start justify-between mb-2">
-              <h2 className="text-xl font-bold text-gray-900">{VARIATION_KIND_LABEL[completedCall.kind] || 'Callback'} recorded</h2>
+              <h2 className="text-xl font-bold text-gray-900">{VARIATION_KIND_LABEL[completedCall.kind] || 'Callback'} {completedCall.entered_afterwards ? 'added' : 'recorded'}</h2>
               <button onClick={finishPatientStep} className="p-1 hover:bg-gray-100 rounded-lg"><X size={20} /></button>
             </div>
             <p className="text-sm text-gray-700 mb-1">
@@ -356,6 +431,70 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
     </div>
   );
 
+  const lateSlot = lateEntry && lateSlots.find(oc => slotKey(oc) === lateEntry.key);
+  const lateTimes = lateEntry && lateEntryTimes(lateEntry.date, lateEntry.start, lateEntry.stop);
+  const lateNextDay = lateTimes && toLocalDateStr(lateTimes.endedAt) !== lateEntry.date;
+  const lateEntryModal = lateEntry && (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+      <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6 max-h-[90vh] overflow-y-auto">
+        <div className="flex items-start justify-between mb-2">
+          <h2 className="text-xl font-bold text-gray-900">Add a callback</h2>
+          <button onClick={() => setLateEntry(null)} className="p-1 hover:bg-gray-100 rounded-lg" aria-label="Close"><X size={20} /></button>
+        </div>
+        <p className="text-sm text-gray-700 mb-4">
+          For a call you didn't time. Enter the date and when it started and stopped. It's marked <span className="font-semibold">entered afterwards</span>, so officers can see it wasn't timed live.
+        </p>
+        {lateSlots.length > 1 ? (
+          <div className="space-y-2 mb-4">
+            <p className="text-xs font-semibold text-gray-600 uppercase">On call for</p>
+            {lateSlots.map(oc => (
+              <label key={slotKey(oc)} className={`flex items-start gap-2 p-2 border rounded-lg cursor-pointer ${slotKey(oc) === lateEntry.key ? 'border-green-600 bg-green-50' : 'border-gray-200'}`}>
+                <input type="radio" name="late-slot" checked={slotKey(oc) === lateEntry.key} onChange={() => pickLateSlot(oc)} className="mt-1" />
+                <span className="text-sm">
+                  <span className="block font-semibold text-gray-900">{oc.label}</span>
+                  <span className="block text-xs text-gray-600">{slotTime(oc.start)} – {slotTime(oc.end)}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        ) : lateSlot && (
+          <p className="text-sm text-gray-800 mb-4">
+            <span className="font-semibold">{lateSlot.label}</span>, {slotTime(lateSlot.start)} – {slotTime(lateSlot.end)}
+          </p>
+        )}
+        <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">Date the call started</label>
+        <input type="date" value={lateEntry.date} onChange={e => setLateField('date', e.target.value)} className="w-full px-3 py-2 border border-gray-300 rounded-lg mb-3" />
+        <div className="flex gap-2 mb-1">
+          <div className="flex-1">
+            <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">Start</label>
+            <input type="time" value={lateEntry.start} onChange={e => setLateField('start', e.target.value)} className="w-full px-3 py-2 border border-gray-300 rounded-lg" />
+          </div>
+          <div className="flex-1">
+            <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">Stop</label>
+            <input type="time" value={lateEntry.stop} onChange={e => setLateField('stop', e.target.value)} className="w-full px-3 py-2 border border-gray-300 rounded-lg" />
+          </div>
+        </div>
+        <p className="text-xs text-gray-500 mb-3 min-h-[1rem]">
+          {lateTimes ? `${formatDuration(lateTimes.endedAt - lateTimes.startedAt)}${lateNextDay ? ', stopping the next day' : ''}` : ''}
+        </p>
+        {lateSlot && <p className="text-xs text-gray-500 mb-3">You can add callbacks for this on-call until {slotTime(lateSlot.lateUntil)}.</p>}
+        {lateEntry.error && <p className="text-sm text-red-700 mb-3">{lateEntry.error}</p>}
+        <div className="flex gap-3">
+          <button onClick={() => setLateEntry(null)} className="flex-1 py-3 bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold rounded-lg transition">
+            Cancel
+          </button>
+          <button
+            onClick={handleSaveLate}
+            disabled={busy || !lateSlot}
+            className="flex-1 py-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg transition disabled:opacity-50"
+          >
+            {busy ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
   const overtimeSinceModal = overtimeSince && (
     <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
       <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
@@ -386,9 +525,9 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
     </div>
   );
 
-  const hasOptions = options.onCalls.length > 0 || options.shifts.length > 0 || calledIn;
+  const hasOptions = options.onCalls.length > 0 || options.shifts.length > 0 || lateSlots.length > 0 || calledIn;
   if (!loaded || (!hasOptions && !openCall)) {
-    return <>{completeModal}{overtimeSinceModal}{fatigueNotice}</>;
+    return <>{completeModal}{lateEntryModal}{overtimeSinceModal}{fatigueNotice}</>;
   }
 
   // Overtime tapped before the shift end: recorded, but the timer only
@@ -473,6 +612,23 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
                 </span>
               </button>
             ))}
+            {lateSlots.length > 0 && (
+              <button
+                onClick={openLateEntry}
+                disabled={busy}
+                className="w-full py-3 px-4 border border-dashed border-gray-400 text-gray-800 hover:bg-gray-50 rounded-lg flex items-center gap-3 disabled:opacity-50 text-left"
+              >
+                <Plus size={20} className="flex-shrink-0" />
+                <span>
+                  <span className="block font-semibold">Add a callback you didn't time</span>
+                  <span className="block text-xs text-gray-500">
+                    {lateSlots.length === 1
+                      ? `${lateSlots[0].label} · until ${slotTime(lateSlots[0].lateUntil)}`
+                      : 'For 24 hours after each on-call ends'}
+                  </span>
+                </span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -483,6 +639,7 @@ export function CallbackBanner({ staffId, departmentId, staffName, dutyTypes, on
         </div>
       )}
       {completeModal}
+      {lateEntryModal}
       {overtimeSinceModal}
       {fatigueNotice}
     </>
@@ -624,6 +781,7 @@ export function MyCallbacks({ staffId, dutyTypes, refreshKey }) {
                   <p className="text-sm font-medium text-gray-900">{formatCallDate(c.started_at)}</p>
                   <p className="text-xs text-gray-600">
                     {formatClock(c.started_at)} – {formatClock(c.ended_at)} · {formatDuration(new Date(c.ended_at) - new Date(c.started_at))} · {c.label}
+                    {c.entered_afterwards && <span className="ml-1 text-amber-700">· entered afterwards</span>}
                     {c.edited_at && <span className="ml-1 text-amber-700">· edited</span>}
                   </p>
                 </div>

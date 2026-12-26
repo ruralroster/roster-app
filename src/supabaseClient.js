@@ -7,7 +7,7 @@ import { getMondayOfWeek } from './payrollExport';
 import { matchStaffName, suggestStaffMatches, staffLabelKey, onCallKindsForDay, dutyTypeForOnCallKind, ON_CALL_KIND_LABEL } from './rosterExcelImport';
 import { gradeForSection, GRADE_LABEL } from './staffGrade';
 import { isEligibleForOffer, offerIsFilled } from './offerEligibility';
-import { findActiveOnCalls, findOvertimeShifts } from './callbackUtils';
+import { findActiveOnCalls, findOvertimeShifts, findLateEntryOnCalls } from './callbackUtils';
 import { bestJobForNewCard, jobForImportedShift } from './plannerUtils';
 import { makeCardActivityLookup } from './cardActivity';
 import { buildFairness, activitySkillMap, dutyRankScore, isCasual, exposureKey as fairnessKey } from './fairness';
@@ -4030,13 +4030,19 @@ export async function clearVolunteerRequestsForRole(theatreActivityId, role) {
 // What this staff member can start a pay variation for right now:
 // `onCalls` — each on-call slot they're inside (one Callback button each;
 // someone can be on call for ED and Anaesthetics at once), and `shifts` —
-// each rostered shift in its overtime window (see findOvertimeShifts).
+// each rostered shift in its overtime window (see findOvertimeShifts), and
+// `lateOnCalls` — on-call slots a callback can still be entered by hand for,
+// up to 24 h after they end (see findLateEntryOnCalls).
 // Checks yesterday's and today's rows, since overnight slots/shifts started
-// yesterday are still running this morning.
+// yesterday are still running this morning (duty rows from two days ago
+// too, for late entry after an overnight on-call).
 export async function getMyVariationOptions(staffId, departmentId, now = new Date()) {
   const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
+  const twoDaysAgo = new Date(now);
+  twoDaysAgo.setDate(twoDaysAgo.getDate() - 2);
   const fromStr = toLocalDateStr(yesterday);
+  const dutyFromStr = toLocalDateStr(twoDaysAgo);
   const toStr = toLocalDateStr(now);
 
   try {
@@ -4046,7 +4052,7 @@ export async function getMyVariationOptions(staffId, departmentId, now = new Dat
         .select('date, duty_type')
         .eq('department_id', departmentId)
         .eq('staff_id', staffId)
-        .gte('date', fromStr)
+        .gte('date', dutyFromStr)
         .lte('date', toStr),
       supabase
         .from('duty_types')
@@ -4074,12 +4080,13 @@ export async function getMyVariationOptions(staffId, departmentId, now = new Dat
       data: {
         onCalls: findActiveOnCalls(dutyRes.data || [], dutyTypes, now),
         shifts: findOvertimeShifts(assignRes.data || [], onCallShiftIds, now),
+        lateOnCalls: findLateEntryOnCalls(dutyRes.data || [], dutyTypes, now),
       },
       error: null,
     };
   } catch (err) {
     console.error('getMyVariationOptions error:', err);
-    return { data: { onCalls: [], shifts: [] }, error: err };
+    return { data: { onCalls: [], shifts: [], lateOnCalls: [] }, error: err };
   }
 }
 
@@ -4110,6 +4117,34 @@ export async function startCallback(departmentId, staffId, { kind, dutyDate, dut
     const { data, error } = await supabase
       .from('callbacks')
       .insert([row])
+      .select('*, shifts(name, start_time, end_time)')
+      .single();
+
+    return { data, error };
+  } catch (err) {
+    return { data: null, error: err };
+  }
+}
+
+// A callback typed in by hand after the fact (start and finish both
+// given), up to 24 h after the on-call ended — see
+// migrations/2026-12-23_callbacks_entered_afterwards.sql. Marked
+// entered_afterwards so officers can see it wasn't timed live. Same RLS as a
+// live callback: only against the person's own on-call duty assignment.
+export async function addLateCallback(departmentId, staffId, { dutyDate, dutyType, startedAt, endedAt }) {
+  try {
+    const { data, error } = await supabase
+      .from('callbacks')
+      .insert([{
+        department_id: departmentId,
+        staff_id: staffId,
+        kind: 'callback',
+        duty_date: dutyDate,
+        duty_type: dutyType,
+        started_at: new Date(startedAt).toISOString(),
+        ended_at: new Date(endedAt).toISOString(),
+        entered_afterwards: true,
+      }])
       .select('*, shifts(name, start_time, end_time)')
       .single();
 
@@ -4191,7 +4226,7 @@ export async function getDepartmentCallbacks(departmentId, fromDate, toDate) {
   try {
     const { data, error } = await supabase
       .from('callbacks')
-      .select('callback_id, staff_id, kind, duty_date, duty_type, shift_id, started_at, ended_at, edited_at, staff(name), shifts(name)')
+      .select('callback_id, staff_id, kind, duty_date, duty_type, shift_id, started_at, ended_at, edited_at, entered_afterwards, staff(name), shifts(name)')
       .eq('department_id', departmentId)
       .not('ended_at', 'is', null)
       .gte('started_at', new Date(`${toLocalDateStr(fromDate)}T00:00:00`).toISOString())
