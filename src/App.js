@@ -34,11 +34,14 @@ function App() {
   // department, so switching departments always starts from that
   // department's own saved preference.
   // Leave request emails open the right side whatever the saved default:
-  // ?tab=leave (officer's Leave Requests), ?tab=myleave (your own leave).
+  // ?tab=leave (officer's Leave Requests), ?tab=myleave (your own leave),
+  // and ?variations=fortnight opens the staff side too.
   const [viewOverride, setViewOverride] = useState(() => {
     const tab = new URLSearchParams(window.location.search).get('tab');
     if (tab === 'leave') return 'officer';
     if (tab === 'myleave') return 'staff';
+    // The fortnight pay variations notification (VariationsReminder).
+    if (new URLSearchParams(window.location.search).get('variations') === 'fortnight') return 'staff';
     return null;
   });
   // Super admin only: the staff member whose staff app they're looking at
